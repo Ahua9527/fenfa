@@ -54,6 +54,10 @@ fenfa token delete tok_xxx --yes                               # 立即吊销
 
 应用无需 Token 即可查询最新版本：`GET /api/products/<产品 ID 或路径别名>/latest?platform=ios|android|macos|windows|linux`，可选 `arch`、`channel`（精确匹配）和 `build`（当前运行的构建号）。只看已上架的平台，与安装页一样取构建号最大、其次上传最新的版本。返回 `{"ok":true,"data":{product:{id,slug,name},platform,arch,version,build,channel,changelog,min_os,size_bytes,sha256,created_at,page_url,download_url,update_available}}`；传了 `build` 才有 `update_available`（最新构建号大于 `build`），只有公开产品才有 `download_url`，否则应用应引导用户打开 `page_url`。没有匹配的版本时返回 404。
 
+### 版本保留
+
+在产品页「编辑产品」里设置「每个平台保留最近 N 个版本」（`retain_releases`，0 表示全部保留）。每次上传后，该平台超出 N 个的旧版本连同安装包一起删除，新上传的版本始终保留。产品页会显示占用空间和版本数。
+
 ### 远程 MCP
 
 设置 `-e FENFA_MCP_ENABLED=true`（或 `server.mcp_enabled`）与 `FENFA_PRIMARY_DOMAIN`，宿主以 Streamable HTTP 连接 `/mcp` 并附带 `Authorization: Bearer <管理员或个人 Token>`。

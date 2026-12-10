@@ -70,7 +70,7 @@ export const verifyToken = (token: string) => api<{ items: ProductSummary[]; tot
 export const listProducts = async (): Promise<ProductSummary[]> => (await api<{ items: ProductSummary[]; total: number }>('/admin/api/products?limit=500')).items || []
 export const getProduct = (id: string) => api<ProductDetail>(`/admin/api/products/${enc(id)}`)
 export const createProduct = (input: { name: string; slug?: string; description?: string; published?: boolean }) => jsonReq<{ product: ProductDetail['product'] }>('/admin/api/products', 'POST', input)
-export const updateProduct = (id: string, input: Partial<{ name: string; slug: string; description: string; published: boolean; access_mode: AccessMode; password: string }>) => jsonReq<{ product: ProductDetail['product'] }>(`/admin/api/products/${enc(id)}`, 'PUT', input)
+export const updateProduct = (id: string, input: Partial<{ name: string; slug: string; description: string; published: boolean; retain_releases: number; access_mode: AccessMode; password: string }>) => jsonReq<{ product: ProductDetail['product'] }>(`/admin/api/products/${enc(id)}`, 'PUT', input)
 export const deleteProduct = (id: string) => jsonReq<void>(`/admin/api/products/${enc(id)}`, 'DELETE')
 export const createVariant = (pid: string, input: Partial<AdminVariant> & { platform: string }) => jsonReq<{ variant: AdminVariant }>(`/admin/api/products/${enc(pid)}/variants`, 'POST', input)
 export const updateVariant = (id: string, input: Partial<AdminVariant>) => jsonReq<{ variant: AdminVariant }>(`/admin/api/variants/${enc(id)}`, 'PUT', input)

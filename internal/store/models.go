@@ -12,6 +12,8 @@ type Product struct {
 	LegacyAppID *string   `gorm:"uniqueIndex;size:64" json:"legacy_app_id,omitempty"`
 	CreatedAt   time.Time `gorm:"index" json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
+	// RetainReleases keeps only the newest N releases per variant; 0 keeps all.
+	RetainReleases int `gorm:"default:0" json:"retain_releases"`
 	// AccessMode gates the install page: "" or "public" (anyone with the link),
 	// "password", or "link" (valid share links only). AccessVersion changes
 	// with the mode or password so earlier password grants stop working.

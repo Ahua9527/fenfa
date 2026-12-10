@@ -81,7 +81,8 @@ export function WorkbenchPage({ productID, isAdmin, onChanged }: { productID: st
           <span className="prod-icon prod-icon--lg" style={{ color: '#ffffff' }}>{product.icon_url ? <img src={product.icon_url} alt={product.name} /> : <span>{product.name.slice(0, 1).toUpperCase()}</span>}</span>
           <div>
             <h1 className="page-title">{product.name}</h1>
-            <p className="wb-slug">/products/{product.slug}<span className={joinClasses('state-text', product.published ? 'state-text--on' : 'state-text--off')}>{product.published ? '已公开' : '未公开'}</span></p>
+            <p className="wb-slug">/products/{product.slug}<span className={joinClasses('state-text', product.published ? 'state-text--on' : 'state-text--off')}>{product.published ? '已公开' : '未公开'}</span>
+              {detail.usage ? <span>占用 {formatBytes(detail.usage.size_bytes) || '0 B'} · {detail.usage.release_count} 个版本{product.retain_releases ? ` · 每个平台保留最近 ${product.retain_releases} 个` : ''}</span> : null}</p>
           </div>
         </div>
         <div className="wb-actions">
@@ -150,13 +151,15 @@ export function WorkbenchPage({ productID, isAdmin, onChanged }: { productID: st
 
 function EditProductModal({ product, onClose, onSaved }: { product: ProductDetail['product']; onClose: () => void; onSaved: () => Promise<void> }) {
   const { notify } = useFeedback()
-  const [f, setF] = useState({ name: product.name, slug: product.slug, description: product.description || '', published: product.published })
+  const [f, setF] = useState({ name: product.name, slug: product.slug, description: product.description || '', published: product.published, retain: String(product.retain_releases ?? 0) })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   async function submit(e: FormEvent) {
     e.preventDefault(); if (!f.name.trim()) { setError('请输入产品名称'); return }
+    const retain = Number(f.retain.trim() || '0')
+    if (!Number.isInteger(retain) || retain < 0 || retain > 1000) { setError('保留版本数须为 0 至 1000 的整数'); return }
     setSaving(true); setError('')
-    try { await updateProduct(product.id, { name: f.name.trim(), slug: f.slug.trim(), description: f.description.trim(), published: f.published }); notify('产品已更新', 'success'); await onSaved() }
+    try { await updateProduct(product.id, { name: f.name.trim(), slug: f.slug.trim(), description: f.description.trim(), published: f.published, retain_releases: retain }); notify('产品已更新', 'success'); await onSaved() }
     catch (err) { setError(err instanceof Error ? err.message : '保存失败') } finally { setSaving(false) }
   }
   return (
@@ -165,6 +168,8 @@ function EditProductModal({ product, onClose, onSaved }: { product: ProductDetai
         <Field label="产品名称"><input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} autoFocus /></Field>
         <Field label="路径别名"><input className="input" value={f.slug} onChange={(e) => setF({ ...f, slug: e.target.value })} /></Field>
         <Field label="产品说明"><textarea className="input textarea" value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} rows={3} /></Field>
+        <Field label="每个平台保留最近 N 个版本"><input className="input" type="number" min={0} max={1000} value={f.retain} onChange={(e) => setF({ ...f, retain: e.target.value })} /></Field>
+        <p className="hint-line">0 表示全部保留；上传新版本后自动删除更早的版本和安装包。</p>
         <label className="check-line"><input type="checkbox" checked={f.published} onChange={(e) => setF({ ...f, published: e.target.checked })} /><span>公开产品（安装页可访问）</span></label>
         {error ? <p className="form-error" role="alert">{error}</p> : null}
         <div className="modal-actions"><button type="button" className="btn btn--soft" onClick={onClose}>取消</button><button type="submit" className="btn btn--primary" disabled={saving}>{saving ? '正在保存…' : '保存'}</button></div>

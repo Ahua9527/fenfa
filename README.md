@@ -56,6 +56,10 @@ Each product's install page is public by default. Under "访问控制" on its ad
 
 Apps can ask for their newest release without a token: `GET /api/products/<id or slug>/latest?platform=ios|android|macos|windows|linux` with optional `arch`, `channel` (exact match), and `build` (the running build). It considers published platforms only and picks the highest build, then the newest upload, like the install page. The response is `{"ok":true,"data":{product:{id,slug,name},platform,arch,version,build,channel,changelog,min_os,size_bytes,sha256,created_at,page_url,download_url,update_available}}`; `update_available` (latest build greater than `build`) appears only when `build` is given, and `download_url` only for public products, so apps send people to `page_url` otherwise. No match returns 404.
 
+### Release retention
+
+Under "编辑产品", set "每个平台保留最近 N 个版本" (`retain_releases`, 0 keeps all). After each upload, older releases of that platform variant beyond N are deleted with their installation packages; the new release is always kept. The product page shows the storage used and the release count.
+
 ## Configuration & Architecture
 
 See [`docs/config.example.json`](docs/config.example.json), [`internal/server/router.go`](internal/server/router.go), and `fenfa schema`. Key env vars: `FENFA_PORT`, `FENFA_DATA_DIR`, `FENFA_PRIMARY_DOMAIN`, `FENFA_MCP_ENABLED`, `FENFA_ADMIN_TOKEN`, `FENFA_SIGNING_DIR` (see [`internal/server/handlers/release_signing.go`](internal/server/handlers/release_signing.go)), `FENFA_SECRET_KEY` (32 random bytes in base64, `openssl rand -base64 32`; encrypts signing secrets managed under `/admin/api/signing/secrets`, which take precedence over `FENFA_SIGNING_DIR`; `POST /admin/api/signing/ios-certificate` requests an Apple Distribution certificate with the App Store Connect key from system settings and stores it there, using one of the team's limited certificate slots).

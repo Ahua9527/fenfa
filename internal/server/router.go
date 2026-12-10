@@ -79,6 +79,7 @@ func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 	g.GET("/api/products/:productID", handlers.ProductDetailJSON(db, cfg))
 	g.GET("/api/products/slug/:slug", handlers.ProductDetailJSON(db, cfg))
 	g.POST("/api/products/:productID/unlock", handlers.ProductUnlock(db, cfg))
+	g.GET("/api/products/:productID/latest", handlers.ProductLatestRelease(db, cfg))
 	g.GET("/icon/:appID", handlers.AppIcon(db))
 	g.GET("/icon/products/:productID", handlers.ProductIcon(db))
 	g.GET("/ios/:releaseID/manifest.plist", handlers.IOSManifest(db, cfg))

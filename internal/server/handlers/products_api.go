@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -137,6 +138,71 @@ func ProductDetailJSON(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			c.Header("Cache-Control", "no-store")
 		}
 		c.Data(http.StatusOK, "application/json; charset=utf-8", body)
+	}
+}
+
+// ProductLatestRelease answers in-app update checks with a platform's newest
+// release, ordered like the install page: highest build, then newest upload.
+// Non-public products omit download_url; clients open the gated page_url.
+func ProductLatestRelease(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		platform := strings.ToLower(strings.TrimSpace(c.Query("platform")))
+		if !isValidPlatform(platform) {
+			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "platform must be ios, android, macos, windows, or linux")
+			return
+		}
+		var current int64
+		hasBuild := c.Query("build") != ""
+		if hasBuild {
+			n, err := strconv.ParseInt(c.Query("build"), 10, 64)
+			if err != nil {
+				errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "build must be an integer")
+				return
+			}
+			current = n
+		}
+		p, err := findProductForKey(db, c.Param("productID"))
+		if err != nil || !p.Published {
+			errJSON(c, http.StatusNotFound, "NOT_FOUND", "product not found")
+			return
+		}
+		q := db.Model(&store.Release{}).Select("releases.*").Joins("JOIN variants ON variants.id = releases.variant_id").
+			Where("variants.product_id = ? AND variants.published AND variants.platform = ?", p.ID, platform)
+		if arch := c.Query("arch"); arch != "" {
+			q = q.Where("variants.arch = ?", arch)
+		}
+		if channel := c.Query("channel"); channel != "" {
+			q = q.Where("releases.channel = ?", channel)
+		}
+		var r store.Release
+		if err := q.Order("releases.build desc, releases.created_at desc").Limit(1).Find(&r).Error; err != nil {
+			errJSON(c, http.StatusInternalServerError, "DB", "failed to load releases")
+			return
+		}
+		if r.ID == "" {
+			errJSON(c, http.StatusNotFound, "NOT_FOUND", "no matching release")
+			return
+		}
+		var v store.Variant
+		if err := db.Select("id, arch").Where("id = ?", r.VariantID).First(&v).Error; err != nil {
+			errJSON(c, http.StatusInternalServerError, "DB", "failed to load variant")
+			return
+		}
+		d := resolvePublicDomains(c, db, cfg)
+		data := gin.H{
+			"product": gin.H{"id": p.ID, "slug": p.Slug, "name": p.Name}, "platform": platform, "arch": v.Arch,
+			"version": r.Version, "build": r.Build, "channel": r.Channel, "changelog": r.Changelog, "min_os": r.MinOS,
+			"size_bytes": r.SizeBytes, "sha256": r.SHA256, "created_at": r.CreatedAt,
+			"page_url": d.Primary + "/products/" + productPathKey(p) + "?r=" + r.ID,
+		}
+		if isPublicProduct(p) {
+			data["download_url"] = d.DownloadBase + "/d/" + r.ID
+		}
+		if hasBuild {
+			data["update_available"] = r.Build > current
+		}
+		c.Header("Cache-Control", "no-store")
+		okJSON(c, http.StatusOK, data)
 	}
 }
 

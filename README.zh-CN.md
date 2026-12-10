@@ -14,7 +14,7 @@ Fenfa（分发）是自托管多平台应用分发平台，支持 iOS、Android�
 ```bash
 docker build -t fenfa-server:local .
 docker run -d --name fenfa --restart=unless-stopped -p 127.0.0.1:8000:8000 \
-  -e FENFA_ADMIN_TOKEN -e FENFA_UPLOAD_TOKEN -e FENFA_PRIMARY_DOMAIN \
+  -e FENFA_ADMIN_TOKEN -e FENFA_PRIMARY_DOMAIN \
   -v fenfa-data:/data -v fenfa-uploads:/app/uploads fenfa-server:local
 ```
 
@@ -48,7 +48,7 @@ fenfa token delete tok_xxx --yes                               # 立即吊销
 
 ### 远程 MCP
 
-设置 `-e FENFA_MCP_ENABLED=true`（或 `server.mcp_enabled`）与 `FENFA_PRIMARY_DOMAIN`，宿主以 Streamable HTTP 连接 `/mcp` 并附带 `Authorization: Bearer <管理员或个人 Token>`。上传 Token 不能连接 MCP。
+设置 `-e FENFA_MCP_ENABLED=true`（或 `server.mcp_enabled`）与 `FENFA_PRIMARY_DOMAIN`，宿主以 Streamable HTTP 连接 `/mcp` 并附带 `Authorization: Bearer <管理员或个人 Token>`。
 
 - 工具：`fenfa_list_products`、`fenfa_inspect_product`、`fenfa_create_product`、`fenfa_ensure_variant`、`fenfa_update_product`、`fenfa_update_variant`、`fenfa_update_release`、`fenfa_publish_product`、`fenfa_unpublish_product`、`fenfa_delete_product`、`fenfa_delete_variant`、`fenfa_delete_release`；管理员 Token 另有 `fenfa_list_events`、`fenfa_list_devices`。删除工具要求 `confirm` 参数重复填写资源的完整 ID。
 - 资源 `fenfa://skill`（Agent Skill 全文），提示模板 `fenfa_release_workflow`。
@@ -57,7 +57,7 @@ fenfa token delete tok_xxx --yes                               # 立即吊销
 
 ## 配置与架构
 
-完整配置见 [`docs/config.example.json`](docs/config.example.json)，路由见 [`internal/server/router.go`](internal/server/router.go)，CLI 契约见 `fenfa schema`。环境变量：`FENFA_PORT`、`FENFA_DATA_DIR`、`FENFA_PRIMARY_DOMAIN`、`FENFA_MCP_ENABLED`、`FENFA_ADMIN_TOKEN`、`FENFA_UPLOAD_TOKEN`、`FENFA_SIGNING_DIR`（策略与凭证见 [`internal/server/handlers/release_signing.go`](internal/server/handlers/release_signing.go)，容器 UID `10001`）、`FENFA_SECRET_KEY`（32 字节随机值的 base64，用 `openssl rand -base64 32` 生成；用于加密 `/admin/api/signing/secrets` 管理的签名材料，数据库里有配置的变体优先于 `FENFA_SIGNING_DIR`；`POST /admin/api/signing/ios-certificate` 用系统设置里的 App Store Connect 密钥申请 Apple Distribution 证书并存入其中，会占用团队有限的证书名额）。
+完整配置见 [`docs/config.example.json`](docs/config.example.json)，路由见 [`internal/server/router.go`](internal/server/router.go)，CLI 契约见 `fenfa schema`。环境变量：`FENFA_PORT`、`FENFA_DATA_DIR`、`FENFA_PRIMARY_DOMAIN`、`FENFA_MCP_ENABLED`、`FENFA_ADMIN_TOKEN`、`FENFA_SIGNING_DIR`（策略与凭证见 [`internal/server/handlers/release_signing.go`](internal/server/handlers/release_signing.go)，容器 UID `10001`）、`FENFA_SECRET_KEY`（32 字节随机值的 base64，用 `openssl rand -base64 32` 生成；用于加密 `/admin/api/signing/secrets` 管理的签名材料，数据库里有配置的变体优先于 `FENFA_SIGNING_DIR`；`POST /admin/api/signing/ios-certificate` 用系统设置里的 App Store Connect 密钥申请 Apple Distribution 证书并存入其中，会占用团队有限的证书名额）。
 
 - `cmd/fenfa`、`internal/cli`、`internal/client` — 独立纯 Go CLI 与 HTTP SDK
 - `cmd/server`、`internal/server`、`internal/store`、`internal/web` — Gin 服务端、SQLite/GORM 与内嵌前端

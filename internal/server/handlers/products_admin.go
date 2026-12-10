@@ -40,6 +40,8 @@ type adminProductInput struct {
 	Slug        string  `json:"slug"`
 	Description *string `json:"description"`
 	Published   *bool   `json:"published"`
+	AccessMode  *string `json:"access_mode"`
+	Password    *string `json:"password"`
 }
 
 func isValidPlatform(p string) bool {
@@ -84,6 +86,7 @@ func adminProductPayload(p store.Product) gin.H {
 	return gin.H{
 		"id": p.ID, "slug": p.Slug, "name": p.Name, "description": p.Description,
 		"icon_url": productIconURL(p, ""), "published": p.Published, "created_at": p.CreatedAt, "updated_at": p.UpdatedAt,
+		"access_mode": productAccessMode(p), "password_set": p.PasswordHash != "",
 	}
 }
 
@@ -371,6 +374,11 @@ func updateProductFields(db *gorm.DB, p *store.Product, input adminProductInput)
 		}
 		updates["slug"] = slug
 	}
+	if input.AccessMode != nil || input.Password != nil {
+		if err := applyAccessInput(*p, input.AccessMode, input.Password, updates); err != nil {
+			return err
+		}
+	}
 	return updateAdminProduct(db, p, updates)
 }
 
@@ -576,6 +584,9 @@ func deleteProductCascade(db *gorm.DB, p store.Product) error {
 			return err
 		}
 		if err := tx.Where("product_id = ?", p.ID).Delete(&store.ProductWebhook{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("product_id = ?", p.ID).Delete(&store.ShareLink{}).Error; err != nil {
 			return err
 		}
 		return tx.Delete(&p).Error

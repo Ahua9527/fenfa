@@ -212,3 +212,8 @@ a { color: var(--accent-ink); }
 .secret-list { display: flex; flex-direction: column; gap: 8px; }
 .field-label { font-size: 14px; font-weight: 560; color: #2b2d34; }
 .secret-row { margin: 0; display: flex; justify-content: space-between; gap: 12px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.share-sec { margin-top: 26px; display: flex; flex-direction: column; gap: 12px; }
+.share-row { padding: 12px 0; border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.share-main { min-width: 0; }
+.share-create { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.share-label { flex: 1; min-width: 160px; }

@@ -1,4 +1,4 @@
-import type { AccessToken, AdminRelease, AdminVariant, BatchRegisterResult, EventItem, IOSDevice, IOSVariantOption, ProductDetail, ProductSummary, ProductWebhook, ReleaseUpdateInput, SigningSecret, SystemSettings, VariantOption, VariantSigning, WebhookKind, WhoAmI } from '../types'
+import type { AccessMode, AccessToken, AdminRelease, AdminVariant, BatchRegisterResult, EventItem, IOSDevice, IOSVariantOption, ProductDetail, ProductSummary, ProductWebhook, ReleaseUpdateInput, ShareLink, SigningSecret, SystemSettings, VariantOption, VariantSigning, WebhookKind, WhoAmI } from '../types'
 
 const TOKEN_KEY = 'fenfa_admin_token'
 export const AUTH_ERROR_EVENT = 'fenfa:auth-error'
@@ -27,6 +27,8 @@ const ERR_MAP: Array<[RegExp, string]> = [
   [/webhook not configured/i, '尚未配置更新通知'],
   [/identifier must be the bundle ID/i, 'Bundle ID 或包名格式不正确'], [/Android signing requires key_alias/i, '请填写密钥别名'],
   [/unsupported signing secret/i, '不支持的签名文件'],
+  [/password access requires a password/i, '请设置访问密码'], [/password must be at most/i, '访问密码不能超过 128 个字符'],
+  [/days must be/i, '有效期须为 1 至 365 天，备注不超过 128 个字符'], [/share link not found/i, '分享链接不存在'],
   [/network/i, '网络连接失败，请稍后重试'],
 ]
 
@@ -68,7 +70,7 @@ export const verifyToken = (token: string) => api<{ items: ProductSummary[]; tot
 export const listProducts = async (): Promise<ProductSummary[]> => (await api<{ items: ProductSummary[]; total: number }>('/admin/api/products?limit=500')).items || []
 export const getProduct = (id: string) => api<ProductDetail>(`/admin/api/products/${enc(id)}`)
 export const createProduct = (input: { name: string; slug?: string; description?: string; published?: boolean }) => jsonReq<{ product: ProductDetail['product'] }>('/admin/api/products', 'POST', input)
-export const updateProduct = (id: string, input: Partial<{ name: string; slug: string; description: string; published: boolean }>) => jsonReq<{ product: ProductDetail['product'] }>(`/admin/api/products/${enc(id)}`, 'PUT', input)
+export const updateProduct = (id: string, input: Partial<{ name: string; slug: string; description: string; published: boolean; access_mode: AccessMode; password: string }>) => jsonReq<{ product: ProductDetail['product'] }>(`/admin/api/products/${enc(id)}`, 'PUT', input)
 export const deleteProduct = (id: string) => jsonReq<void>(`/admin/api/products/${enc(id)}`, 'DELETE')
 export const createVariant = (pid: string, input: Partial<AdminVariant> & { platform: string }) => jsonReq<{ variant: AdminVariant }>(`/admin/api/products/${enc(pid)}/variants`, 'POST', input)
 export const updateVariant = (id: string, input: Partial<AdminVariant>) => jsonReq<{ variant: AdminVariant }>(`/admin/api/variants/${enc(id)}`, 'PUT', input)
@@ -78,6 +80,9 @@ export const deleteRelease = (id: string) => jsonReq<void>(`/admin/api/releases/
 export const getProductWebhook = (pid: string) => api<ProductWebhook>(`/admin/api/products/${enc(pid)}/webhook`)
 export const saveProductWebhook = (pid: string, input: { kind: WebhookKind; url?: string; secret?: string }) => jsonReq<ProductWebhook>(`/admin/api/products/${enc(pid)}/webhook`, 'PUT', input)
 export const deleteProductWebhook = (pid: string) => jsonReq<ProductWebhook>(`/admin/api/products/${enc(pid)}/webhook`, 'DELETE')
+export const listShareLinks = async (pid: string): Promise<ShareLink[]> => (await api<{ items: ShareLink[] }>(`/admin/api/products/${enc(pid)}/share-links`)).items || []
+export const createShareLink = (pid: string, input: { days: number; label?: string }) => jsonReq<{ link: ShareLink }>(`/admin/api/products/${enc(pid)}/share-links`, 'POST', input)
+export const deleteShareLink = (pid: string, id: string) => jsonReq<void>(`/admin/api/products/${enc(pid)}/share-links/${enc(id)}`, 'DELETE')
 export const testProductWebhook = (pid: string) => jsonReq<{ sent: boolean }>(`/admin/api/products/${enc(pid)}/webhook/test`, 'POST')
 
 export interface ParseResult { app_name?: string; bundle_id?: string; package_name?: string; version?: string; version_name?: string; build?: string | number; version_code?: number; min_os?: string; platform?: string }

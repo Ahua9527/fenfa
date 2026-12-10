@@ -74,6 +74,20 @@ func ProductDetailJSON(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			errJSON(c, http.StatusNotFound, "NOT_FOUND", "product not published")
 			return
 		}
+		allowed, grant, err := productAccess(c, db, product)
+		if err != nil {
+			errJSON(c, http.StatusInternalServerError, "DB", "failed to check access")
+			return
+		}
+		if !allowed {
+			writeAccessRequired(c, product, productIconURL(product, domains.Primary))
+			return
+		}
+		grantParam, err := fileGrantParam(db, grant)
+		if err != nil {
+			errJSON(c, http.StatusInternalServerError, "INTERNAL", "failed to sign links")
+			return
+		}
 
 		variants, releaseMap, profileMap, err := loadProductTree(db, product.ID, true)
 		if err != nil {
@@ -91,7 +105,7 @@ func ProductDetailJSON(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 					"id": r.ID, "version": r.Version, "build": r.Build, "created_at": r.CreatedAt,
 					"download_count": r.DownloadCount, "size_bytes": r.SizeBytes, "channel": r.Channel,
 					"min_os": r.MinOS, "changelog": r.Changelog, "notarized": r.Notarized,
-					"actions": releaseActions(productKey, v.Platform, domains, r.ID),
+					"actions": releaseActions(productKey, v.Platform, domains, r.ID, grantParam),
 				}
 				if p, ok := profileMap[r.ID]; ok {
 					rd["provisioning_profile"] = formatProvisioningProfile(p)
@@ -116,7 +130,12 @@ func ProductDetailJSON(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			errJSON(c, http.StatusInternalServerError, "ENCODE", err.Error())
 			return
 		}
-		cachePut(db, cacheKey, gen, body)
+		// Links in a non-public product's payload are signed for this visitor.
+		if grant == nil {
+			cachePut(db, cacheKey, gen, body)
+		} else {
+			c.Header("Cache-Control", "no-store")
+		}
 		c.Data(http.StatusOK, "application/json; charset=utf-8", body)
 	}
 }
@@ -132,10 +151,12 @@ func findProductForKey(db *gorm.DB, key string) (store.Product, error) {
 	return p, nil
 }
 
-func releaseActions(productKey, platform string, domains publicDomains, releaseID string) releaseActionLinks {
-	a := releaseActionLinks{Download: domains.DownloadBase + "/d/" + releaseID, ReleasePage: domains.Primary + "/products/" + productKey + "?r=" + releaseID}
+// releaseActions builds a release's links. A non-empty grant is appended to
+// the download and manifest URLs, which iOS fetches without cookies.
+func releaseActions(productKey, platform string, domains publicDomains, releaseID, grant string) releaseActionLinks {
+	a := releaseActionLinks{Download: withGrantParam(domains.DownloadBase+"/d/"+releaseID, grant), ReleasePage: domains.Primary + "/products/" + productKey + "?r=" + releaseID}
 	if strings.EqualFold(platform, "ios") {
-		a.IOSManifest = domains.Primary + "/ios/" + releaseID + "/manifest.plist"
+		a.IOSManifest = withGrantParam(domains.Primary+"/ios/"+releaseID+"/manifest.plist", grant)
 		a.IOSInstall = "itms-services://?action=download-manifest&url=" + url.QueryEscape(a.IOSManifest)
 	}
 	return a

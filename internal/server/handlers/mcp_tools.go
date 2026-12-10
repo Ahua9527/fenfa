@@ -318,7 +318,7 @@ func (t *mcpProductTools) inspect(ctx context.Context, _ *mcp.CallToolRequest, i
 	for _, v := range variants {
 		item := mcpInspectVariant{mcpVariantOutput: variantOutput(v), Releases: []mcpReleaseOutput{}}
 		for _, r := range releases[v.ID] {
-			a := releaseActions(productPathKey(p), v.Platform, domains, r.ID)
+			a := releaseActions(productPathKey(p), v.Platform, domains, r.ID, "")
 			rel := releaseOutput(r)
 			rel.DownloadURL, rel.ReleaseURL, rel.IOSInstallURL = a.Download, a.ReleasePage, a.IOSInstall
 			item.Releases = append(item.Releases, rel)

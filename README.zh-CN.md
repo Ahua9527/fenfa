@@ -46,6 +46,10 @@ fenfa token delete tok_xxx --yes                               # 立即吊销
 
 管理员和持有该产品的个人 Token 都可以在产品页的「更新通知」里为每个产品配置一个 Webhook：钉钉自定义机器人（卡片消息，底部每个平台一个下载按钮，可选「加签」密钥；用「自定义关键词」时关键词设为 `新版本`），或通用 JSON 地址。同一产品的上传会合并：最后一个新版本上传 2 分钟内没有新包，就发出一条消息，列出各平台的版本、下载或安装链接和更新内容。未公开的产品或已下架的平台不会通知。JSON 地址收到 `{"event":"release.published","product":{id,slug,name,url},"releases":[{id,variant_id,platform,arch,version,build,channel,changelog,size_bytes,sha256,created_at,page_url,download_url}]}`；设置密钥后带 `X-Fenfa-Signature: sha256=<HMAC-SHA256(密钥, 请求体) 的十六进制>`。地址和密钥不会经 API 返回。
 
+### 安装页访问控制
+
+产品安装页默认公开。管理员和持有该产品的个人 Token 可以在产品页的「访问控制」里改为「需要密码」（密码只存加盐的 PBKDF2 哈希）或「仅分享链接」。分享链接形如 `/products/<路径别名>?s=<令牌>`，有效期 1、7 或 30 天，两种模式下都能用，可随时再次复制或吊销。输对密码或打开有效链接后，浏览器得到该产品的 HttpOnly Cookie：密码最长 30 天，分享链接不超过链接本身的有效期。修改密码或访问方式、吊销链接后，原来的访问权限立即失效。没有权限时，产品 JSON、下载、iOS 清单和设备登记都返回 `403 ACCESS_REQUIRED`；产品 JSON 里的下载和清单链接带有 24 小时有效的签名参数 `a`，因为 iOS 获取它们时不带 Cookie。这类产品的 Webhook 消息改为指向安装页，旧版 `/api/apps/:id` 接口只服务公开产品。使用 S3 存储时，`/d` 仍会跳转到对象的公开地址，文件本身的私密程度取决于该地址。
+
 ### 远程 MCP
 
 设置 `-e FENFA_MCP_ENABLED=true`（或 `server.mcp_enabled`）与 `FENFA_PRIMARY_DOMAIN`，宿主以 Streamable HTTP 连接 `/mcp` 并附带 `Authorization: Bearer <管理员或个人 Token>`。

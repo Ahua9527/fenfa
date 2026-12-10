@@ -12,6 +12,30 @@ type Product struct {
 	LegacyAppID *string   `gorm:"uniqueIndex;size:64" json:"legacy_app_id,omitempty"`
 	CreatedAt   time.Time `gorm:"index" json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
+	// AccessMode gates the install page: "" or "public" (anyone with the link),
+	// "password", or "link" (valid share links only). AccessVersion changes
+	// with the mode or password so earlier password grants stop working.
+	AccessMode    string `gorm:"size:16" json:"access_mode"`
+	PasswordHash  string `gorm:"size:255" json:"-"`
+	AccessVersion int64  `json:"-"`
+}
+
+// ShareLink opens a non-public install page until ExpiresAt. The token is kept
+// so it can be copied again: it is a URL meant to be shared.
+type ShareLink struct {
+	ID        string    `gorm:"primaryKey;size:64" json:"id"`
+	ProductID string    `gorm:"index;size:64" json:"product_id"`
+	Token     string    `gorm:"uniqueIndex;size:64" json:"-"`
+	Label     string    `gorm:"size:128" json:"label"`
+	ExpiresAt time.Time `json:"expires_at"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// ServerKey is a random key the server creates on first use, such as the
+// HMAC key that signs install-page access grants.
+type ServerKey struct {
+	Name  string `gorm:"primaryKey;size:64"`
+	Value []byte
 }
 
 type Variant struct {

@@ -17,8 +17,10 @@ export interface AdminVariant {
 }
 export interface AdminProduct {
   id: string; slug: string; name: string; description?: string; icon_url?: string; published: boolean
-  created_at?: string; updated_at?: string
+  created_at?: string; updated_at?: string; access_mode?: AccessMode; password_set?: boolean
 }
+export type AccessMode = 'public' | 'password' | 'link'
+export interface ShareLink { id: string; label: string; expires_at: string; created_at: string; expired: boolean; url: string }
 export interface ProductSummary extends AdminProduct {
   variant_count: number; platforms: Platform[]; downloads: number
   latest_version?: string; latest_build?: number; latest_release_at?: string

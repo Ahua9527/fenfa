@@ -140,6 +140,7 @@ func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 	admin.POST("/api/tokens", handlers.AdminCreateAccessToken(db))
 	admin.PUT("/api/tokens/:tokenID", handlers.AdminUpdateAccessToken(db))
 	admin.DELETE("/api/tokens/:tokenID", handlers.AdminDeleteAccessToken(db))
+	admin.POST("/api/tokens/:tokenID/rotate", handlers.AdminRotateAccessToken(db))
 	admin.GET("/api/events", handlers.AdminListEvents(db))
 	admin.GET("/api/ios_devices", handlers.AdminListIOSDevices(db))
 	admin.PATCH("/api/ios_devices/:id", handlers.AdminRenameIOSDevice(db))

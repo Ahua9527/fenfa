@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -153,8 +154,11 @@ func TestWebhookNotifierBatchesAndSigns(t *testing.T) {
 	card := msg.ActionCard
 	if msg.MsgType != "actionCard" || !strings.Contains(card.Title, "iSlate 新版本 0.2.0") ||
 		!strings.Contains(card.Text, "- 修复同步\n- 新图标") || len(card.Btns) != 2 || card.BtnOrientation != "1" ||
-		card.Btns[0].Title != "iOS 安装" || card.Btns[0].ActionURL != "https://ota.example.com/products/islate?r=rel_d&variant=var_ios" ||
-		card.Btns[1].Title != "打开安装页" || card.Btns[1].ActionURL != "https://ota.example.com/products/islate" {
+		!strings.Contains(card.Text, "· [安装](https://ota.example.com/products/islate?r=rel_d&variant=var_ios)") ||
+		card.Btns[0].Title != "iOS 安装" ||
+		card.Btns[0].ActionURL != "dingtalk://dingtalkclient/page/link?url="+url.QueryEscape("https://ota.example.com/products/islate?r=rel_d&variant=var_ios")+"&pc_slide=false" ||
+		card.Btns[1].Title != "打开安装页" ||
+		card.Btns[1].ActionURL != "dingtalk://dingtalkclient/page/link?url=https%3A%2F%2Fota.example.com%2Fproducts%2Fislate&pc_slide=false" {
 		t.Fatalf("unexpected DingTalk card: %+v", msg)
 	}
 	if _, failing := n.retry["prd_1"]; failing {

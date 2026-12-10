@@ -232,12 +232,13 @@ func dingTalkActionCard(pl webhookPayload) gin.H {
 		if r.Build > 0 {
 			version += fmt.Sprintf(" (%d)", r.Build)
 		}
-		fmt.Fprintf(&b, "- **%s** %s\n", label(r), version)
-		btn := gin.H{"title": label(r) + " 下载", "actionURL": r.DownloadURL}
+		action, link := "下载", r.DownloadURL
 		if r.Platform == "ios" { // An IPA link does nothing on an iPhone; the page installs it.
-			btn = gin.H{"title": label(r) + " 安装", "actionURL": r.PageURL}
+			action, link = "安装", r.PageURL
 		}
-		btns = append(btns, btn)
+		// Text links also open where card buttons are blocked.
+		fmt.Fprintf(&b, "- **%s** %s · [%s](%s)\n", label(r), version, action, link)
+		btns = append(btns, gin.H{"title": label(r) + " " + action, "actionURL": dingTalkExternalURL(link)})
 	}
 	if len(changelogs) == 1 {
 		for c := range changelogs {
@@ -250,12 +251,19 @@ func dingTalkActionCard(pl webhookPayload) gin.H {
 			}
 		}
 	}
-	btns = append(btns, gin.H{"title": "打开安装页", "actionURL": pl.Product.URL})
+	btns = append(btns, gin.H{"title": "打开安装页", "actionURL": dingTalkExternalURL(pl.Product.URL)})
 	orientation := "0" // vertical; two buttons fit side by side
 	if len(btns) <= 2 {
 		orientation = "1"
 	}
 	return gin.H{"msgtype": "actionCard", "actionCard": gin.H{"title": title, "text": b.String(), "btnOrientation": orientation, "btns": btns}}
+}
+
+// dingTalkExternalURL wraps a link so DingTalk opens it in the system browser
+// on desktop. DingTalk blocks card buttons that point straight at domains it
+// has not approved.
+func dingTalkExternalURL(link string) string {
+	return "dingtalk://dingtalkclient/page/link?url=" + url.QueryEscape(link) + "&pc_slide=false"
 }
 
 // dingTalkList turns changelog lines into a markdown list, cut to webhookChangelogMax runes.

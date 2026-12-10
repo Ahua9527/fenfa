@@ -31,7 +31,7 @@ const (
 	webhookQuietPeriod  = 2 * time.Minute
 	webhookPollInterval = 30 * time.Second
 	webhookMaxBackoff   = time.Hour
-	webhookChangelogMax = 1500 // runes of each changelog shown in a DingTalk message
+	webhookChangelogMax = 1500 // runes of each changelog shown in a DingTalk card
 
 	webhookEventRelease = "release.published"
 	webhookEventTest    = "test"
@@ -192,9 +192,10 @@ func buildWebhookPayload(db *gorm.DB, cfg *config.Config, event string, p store.
 
 var webhookPlatformNames = map[string]string{"ios": "iOS", "android": "Android", "macos": "macOS", "windows": "Windows", "linux": "Linux"}
 
-// dingTalkMarkdown renders the payload as a DingTalk markdown message.
-func dingTalkMarkdown(pl webhookPayload) (title, text string) {
-	title = pl.Product.Name + " 新版本"
+// dingTalkActionCard renders the payload as a DingTalk actionCard: a markdown
+// summary with one button per platform and one for the install page.
+func dingTalkActionCard(pl webhookPayload) gin.H {
+	title := pl.Product.Name + " 新版本"
 	if n := len(pl.Releases); n > 0 {
 		title += " " + pl.Releases[n-1].Version
 	}
@@ -225,16 +226,18 @@ func dingTalkMarkdown(pl webhookPayload) (title, text string) {
 	if len(pl.Releases) == 0 {
 		b.WriteString("这是一条测试消息，产品还没有已上架的版本。\n")
 	}
+	btns := make([]gin.H, 0, len(pl.Releases)+1)
 	for _, r := range pl.Releases {
 		version := r.Version
 		if r.Build > 0 {
 			version += fmt.Sprintf(" (%d)", r.Build)
 		}
-		link := "[下载](" + r.DownloadURL + ")"
+		fmt.Fprintf(&b, "- **%s** %s\n", label(r), version)
+		btn := gin.H{"title": label(r) + " 下载", "actionURL": r.DownloadURL}
 		if r.Platform == "ios" { // An IPA link does nothing on an iPhone; the page installs it.
-			link = "[安装](" + r.PageURL + ")"
+			btn = gin.H{"title": label(r) + " 安装", "actionURL": r.PageURL}
 		}
-		fmt.Fprintf(&b, "- **%s** %s · %s\n", label(r), version, link)
+		btns = append(btns, btn)
 	}
 	if len(changelogs) == 1 {
 		for c := range changelogs {
@@ -247,8 +250,12 @@ func dingTalkMarkdown(pl webhookPayload) (title, text string) {
 			}
 		}
 	}
-	fmt.Fprintf(&b, "\n[打开安装页](%s)\n", pl.Product.URL)
-	return title, b.String()
+	btns = append(btns, gin.H{"title": "打开安装页", "actionURL": pl.Product.URL})
+	orientation := "0" // vertical; two buttons fit side by side
+	if len(btns) <= 2 {
+		orientation = "1"
+	}
+	return gin.H{"msgtype": "actionCard", "actionCard": gin.H{"title": title, "text": b.String(), "btnOrientation": orientation, "btns": btns}}
 }
 
 // dingTalkList turns changelog lines into a markdown list, cut to webhookChangelogMax runes.
@@ -288,8 +295,7 @@ func sendWebhook(ctx context.Context, h store.ProductWebhook, pl webhookPayload)
 	target, body := h.URL, []byte(nil)
 	var err error
 	if h.Kind == "dingtalk" {
-		title, text := dingTalkMarkdown(pl)
-		body, err = json.Marshal(gin.H{"msgtype": "markdown", "markdown": gin.H{"title": title, "text": text}})
+		body, err = json.Marshal(dingTalkActionCard(pl))
 		if err == nil && h.Secret != "" {
 			target, err = dingTalkSignedURL(h.URL, h.Secret, time.Now())
 		}

@@ -143,14 +143,19 @@ func TestWebhookNotifierBatchesAndSigns(t *testing.T) {
 		t.Fatalf("expected DingTalk delivery, got %d bodies", len(got))
 	}
 	var msg struct {
-		MsgType  string `json:"msgtype"`
-		Markdown struct{ Title, Text string }
+		MsgType    string `json:"msgtype"`
+		ActionCard struct {
+			Title, Text, BtnOrientation string
+			Btns                        []struct{ Title, ActionURL string }
+		} `json:"actionCard"`
 	}
 	must(json.Unmarshal([]byte(got[3]), &msg))
-	if msg.MsgType != "markdown" || !strings.Contains(msg.Markdown.Title, "iSlate 新版本 0.2.0") ||
-		!strings.Contains(msg.Markdown.Text, "- 修复同步\n- 新图标") ||
-		!strings.Contains(msg.Markdown.Text, "[安装](https://ota.example.com/products/islate?r=rel_d&variant=var_ios)") {
-		t.Fatalf("unexpected DingTalk message: %+v", msg)
+	card := msg.ActionCard
+	if msg.MsgType != "actionCard" || !strings.Contains(card.Title, "iSlate 新版本 0.2.0") ||
+		!strings.Contains(card.Text, "- 修复同步\n- 新图标") || len(card.Btns) != 2 || card.BtnOrientation != "1" ||
+		card.Btns[0].Title != "iOS 安装" || card.Btns[0].ActionURL != "https://ota.example.com/products/islate?r=rel_d&variant=var_ios" ||
+		card.Btns[1].Title != "打开安装页" || card.Btns[1].ActionURL != "https://ota.example.com/products/islate" {
+		t.Fatalf("unexpected DingTalk card: %+v", msg)
 	}
 	if _, failing := n.retry["prd_1"]; failing {
 		t.Fatal("retry state not cleared after success")

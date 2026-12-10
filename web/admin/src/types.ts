@@ -38,7 +38,10 @@ export interface SystemSettings {
   upload_domain?: string; s3_configured: boolean; s3_access_key_set: boolean; s3_endpoint?: string
   s3_bucket?: string; s3_public_url?: string; apple_configured: boolean; apple_private_key_set: boolean
   apple_key_id?: string; apple_issuer_id?: string; apple_team_id?: string
+  backup_enabled: boolean; backup_interval_hours: number; backup_keep: number
+  last_backup_at?: string; last_backup_key?: string; last_backup_error?: string
 }
+export interface BackupResult { key: string; size_bytes: number; created_at: string; deleted: number }
 export interface BatchRegisterResult { device_id: string; success: boolean; message?: string; error?: string; apple_device_id?: string }
 export type WebhookKind = 'dingtalk' | 'json'
 /** A stored signing file or password; contents are never returned. Scope is 'team' or a variant ID. */

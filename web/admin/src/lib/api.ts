@@ -1,4 +1,4 @@
-import type { AccessMode, AccessToken, AdminRelease, AdminVariant, BatchRegisterResult, EventItem, IOSDevice, IOSVariantOption, ProductDetail, ProductSummary, ProductWebhook, ReleaseUpdateInput, ShareLink, SigningSecret, SystemSettings, VariantOption, VariantSigning, WebhookKind, WhoAmI } from '../types'
+import type { AccessMode, AccessToken, AdminRelease, AdminVariant, BackupResult, BatchRegisterResult, EventItem, IOSDevice, IOSVariantOption, ProductDetail, ProductSummary, ProductWebhook, ReleaseUpdateInput, ShareLink, SigningSecret, SystemSettings, VariantOption, VariantSigning, WebhookKind, WhoAmI } from '../types'
 
 const TOKEN_KEY = 'fenfa_admin_token'
 export const AUTH_ERROR_EVENT = 'fenfa:auth-error'
@@ -29,6 +29,9 @@ const ERR_MAP: Array<[RegExp, string]> = [
   [/unsupported signing secret/i, '不支持的签名文件'],
   [/password access requires a password/i, '请设置访问密码'], [/password must be at most/i, '访问密码不能超过 128 个字符'],
   [/days must be/i, '有效期须为 1 至 365 天，备注不超过 128 个字符'], [/share link not found/i, '分享链接不存在'],
+  [/backups need S3/i, '备份需要先填写完整的 S3 / R2 凭据'], [/backup is already running/i, '已有备份正在进行，请稍后再试'],
+  [/backup_interval_hours must be/i, '备份间隔须为 1 至 168 小时'], [/backup_keep must be/i, '保留份数须为 1 至 365'],
+  [/retain_releases must be/i, '保留版本数须为 0 至 1000'],
   [/network/i, '网络连接失败，请稍后重试'],
 ]
 
@@ -42,6 +45,7 @@ export function translateApiMessage(message?: string, code?: string): string {
   if (code === 'APPLE_NOT_CONFIGURED') return '请先在「系统设置」里配置 Apple Developer API'
   if (code === 'APPLE') return `Apple 拒绝了请求：${raw}`
   if (code === 'TOO_LARGE') return '文件过大，签名文件不能超过 2 MB'
+  if (code === 'BACKUP_FAILED') return `备份失败：${raw}`
   return ERR_MAP.find(([p]) => p.test(raw))?.[1] || raw || '请求失败'
 }
 
@@ -163,6 +167,7 @@ export const disableVariantSigning = (id: string) => jsonReq<{ enabled: boolean 
 
 export const getSettings = () => api<SystemSettings>('/admin/api/settings')
 export const updateSettings = (input: Record<string, unknown>) => jsonReq<SystemSettings>('/admin/api/settings', 'PUT', input)
+export const runBackup = () => jsonReq<BackupResult>('/admin/api/backup/run', 'POST')
 export interface AppleStatus { configured: boolean; connected: boolean; message: string }
 export const getAppleStatus = () => api<AppleStatus>('/admin/api/apple/status')
 

@@ -167,6 +167,14 @@ type SystemSettings struct {
 	AppleIssuerID    string    `gorm:"size:64" json:"-"`
 	ApplePrivateKey  string    `gorm:"type:text" json:"-"`
 	AppleTeamID      string    `gorm:"size:32" json:"-"`
+	// Scheduled database backups to the S3 bucket above. LastBackupAt is the
+	// last success; LastBackupError is the result of the last attempt.
+	BackupEnabled       bool       `gorm:"default:false" json:"backup_enabled"`
+	BackupIntervalHours int        `gorm:"default:24" json:"backup_interval_hours"`
+	BackupKeep          int        `gorm:"default:7" json:"backup_keep"`
+	LastBackupAt        *time.Time `json:"last_backup_at"`
+	LastBackupKey       string     `gorm:"size:255" json:"last_backup_key"`
+	LastBackupError     string     `gorm:"type:text" json:"last_backup_error"`
 }
 
 type UDIDNonce struct {

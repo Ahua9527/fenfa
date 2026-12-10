@@ -156,6 +156,7 @@ func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 	admin.PUT("/api/apps/:appID/publish", handlers.PublishApp(db))
 	admin.PUT("/api/apps/:appID/unpublish", handlers.UnpublishApp(db))
 	admin.GET("/api/settings", handlers.GetSystemSettings(db))
+	admin.POST("/api/backup/run", handlers.AdminRunBackup(db))
 	admin.PUT("/api/settings", handlers.UpdateSystemSettings(db))
 	admin.GET("/api/apple/status", handlers.AppleStatus(db))
 	admin.GET("/api/apple/devices", handlers.AppleListDevices(db))

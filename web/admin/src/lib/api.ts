@@ -1,4 +1,4 @@
-import type { AccessToken, AdminRelease, AdminVariant, BatchRegisterResult, EventItem, IOSDevice, IOSVariantOption, ProductDetail, ProductSummary, ProductWebhook, ReleaseUpdateInput, SystemSettings, VariantOption, WebhookKind, WhoAmI } from '../types'
+import type { AccessToken, AdminRelease, AdminVariant, BatchRegisterResult, EventItem, IOSDevice, IOSVariantOption, ProductDetail, ProductSummary, ProductWebhook, ReleaseUpdateInput, SigningSecret, SystemSettings, VariantOption, VariantSigning, WebhookKind, WhoAmI } from '../types'
 
 const TOKEN_KEY = 'fenfa_admin_token'
 export const AUTH_ERROR_EVENT = 'fenfa:auth-error'
@@ -25,6 +25,8 @@ const ERR_MAP: Array<[RegExp, string]> = [
   [/Apple API not configured/i, 'Apple API 尚未配置'], [/Failed to create client/i, 'Apple 凭据无效'],
   [/webhook url is required/i, '请填写 Webhook 地址'], [/webhook url must be/i, 'Webhook 地址须以 http:// 或 https:// 开头'],
   [/webhook not configured/i, '尚未配置更新通知'],
+  [/identifier must be the bundle ID/i, 'Bundle ID 或包名格式不正确'], [/Android signing requires key_alias/i, '请填写密钥别名'],
+  [/unsupported signing secret/i, '不支持的签名文件'],
   [/network/i, '网络连接失败，请稍后重试'],
 ]
 
@@ -33,6 +35,11 @@ export function translateApiMessage(message?: string, code?: string): string {
   if (code === 'PARSE_ERROR' || /parse error/i.test(raw)) return '安装包解析失败，请确认文件完整'
   if (code === 'SIGNING_FAILED') return `签名或公证失败，版本未发布。${raw}`
   if (code === 'WEBHOOK_FAILED') return `测试消息发送失败：${raw}`
+  if (code === 'SECRET_KEY_MISSING') return '服务器没有设置 FENFA_SECRET_KEY，无法保存签名材料'
+  if (code === 'IDENTITY_EXISTS') return '已经有 iOS 分发证书，请先删除再添加'
+  if (code === 'APPLE_NOT_CONFIGURED') return '请先在「系统设置」里配置 Apple Developer API'
+  if (code === 'APPLE') return `Apple 拒绝了请求：${raw}`
+  if (code === 'TOO_LARGE') return '文件过大，签名文件不能超过 2 MB'
   return ERR_MAP.find(([p]) => p.test(raw))?.[1] || raw || '请求失败'
 }
 
@@ -134,6 +141,20 @@ export const updateToken = (id: string, input: { name?: string; product_ids?: st
 export const rotateToken = (id: string) => jsonReq<{ token: AccessToken }>(`/admin/api/tokens/${enc(id)}/rotate`, 'POST')
 export const getTokenSecret = async (id: string): Promise<string> => (await api<{ token: string }>(`/admin/api/tokens/${enc(id)}/secret`)).token
 export const deleteToken = (id: string) => jsonReq<void>(`/admin/api/tokens/${enc(id)}`, 'DELETE')
+
+export const listSigningSecrets = () => api<{ items: SigningSecret[]; secret_key_configured: boolean }>('/admin/api/signing/secrets')
+/** Stores a signing file, or a short text value such as a password, encrypted on the server. */
+export function putSigningSecret(scope: string, name: string, content: File | string) {
+  const form = new FormData()
+  form.append('scope', scope); form.append('name', name)
+  if (typeof content === 'string') form.append('value', content); else form.append('file', content)
+  return api<SigningSecret>('/admin/api/signing/secrets', { method: 'PUT', body: form })
+}
+export const deleteSigningSecret = (scope: string, name: string) => jsonReq<{ deleted: boolean }>(`/admin/api/signing/secrets?${new URLSearchParams({ scope, name })}`, 'DELETE')
+export const createIOSCertificate = () => jsonReq<{ certificate_id: string; serial_number: string; expires_at: string }>('/admin/api/signing/ios-certificate', 'POST')
+export const getVariantSigning = (id: string) => api<VariantSigning>(`/admin/api/variants/${enc(id)}/signing`)
+export const saveVariantSigning = (id: string, input: { identifier: string; key_alias: string }) => jsonReq<VariantSigning>(`/admin/api/variants/${enc(id)}/signing`, 'PUT', input)
+export const disableVariantSigning = (id: string) => jsonReq<{ enabled: boolean }>(`/admin/api/variants/${enc(id)}/signing`, 'DELETE')
 
 export const getSettings = () => api<SystemSettings>('/admin/api/settings')
 export const updateSettings = (input: Record<string, unknown>) => jsonReq<SystemSettings>('/admin/api/settings', 'PUT', input)

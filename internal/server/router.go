@@ -159,7 +159,7 @@ func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 	admin.GET("/api/variants/:variantID/signing", handlers.AdminGetVariantSigning(db))
 	admin.PUT("/api/variants/:variantID/signing", handlers.AdminPutVariantSigning(db))
 	admin.DELETE("/api/variants/:variantID/signing", handlers.AdminDeleteVariantSigning(db))
-	admin.GET("/api/signing/secrets", handlers.AdminListSigningSecrets(db))
+	admin.GET("/api/signing/secrets", handlers.AdminListSigningSecrets(db, cfg))
 	admin.PUT("/api/signing/secrets", handlers.AdminPutSigningSecret(db, cfg))
 	admin.DELETE("/api/signing/secrets", handlers.AdminDeleteSigningSecret(db))
 	admin.POST("/api/signing/ios-certificate", handlers.AdminCreateIOSCertificate(db, cfg))

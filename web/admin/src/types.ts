@@ -39,6 +39,10 @@ export interface SystemSettings {
 }
 export interface BatchRegisterResult { device_id: string; success: boolean; message?: string; error?: string; apple_device_id?: string }
 export type WebhookKind = 'dingtalk' | 'json'
+/** A stored signing file or password; contents are never returned. Scope is 'team' or a variant ID. */
+export interface SigningSecret { scope: string; name: string; updated_at: string }
+export interface SigningPolicy { variant_id: string; identifier: string; key_alias: string; updated_at: string }
+export interface VariantSigning { enabled: boolean; policy: SigningPolicy | null }
 export interface ProductWebhook { configured: boolean; kind?: WebhookKind; host?: string; secret_set: boolean }
 export interface WhoAmI { scope: 'admin' | 'member'; scopes: string[]; token_id?: string; name?: string; product_ids?: string[] }
 export interface AccessToken {

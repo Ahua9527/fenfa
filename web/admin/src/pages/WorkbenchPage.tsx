@@ -3,10 +3,11 @@ import { Icon } from '../components/Icon'
 import { Field, Modal, useFeedback } from '../components/Feedback'
 import {
   copyText, createVariant, deleteProduct, deleteProductWebhook, deleteRelease, deleteVariant, getProduct, getProductWebhook, parseApp,
-  saveProductWebhook, testProductWebhook, updateProduct, updateVariant, uploadRelease, type UploadResponse,
+  getVariantSigning, saveProductWebhook, testProductWebhook, updateProduct, updateVariant, uploadRelease, type UploadResponse,
 } from '../lib/api'
 import { firstLine, formatBytes, formatDateTime, isProfileExpired, joinClasses, platformLabel, releaseLabel } from '../lib/format'
 import { navigate } from '../lib/router'
+import { canSignPlatform, SigningModal } from './Signing'
 import type { AdminVariant, Platform, ProductDetail, ProductWebhook, WebhookKind } from '../types'
 
 const PLATFORMS: Platform[] = ['ios', 'android', 'macos', 'windows', 'linux']
@@ -18,7 +19,7 @@ const PLATFORM_DEFAULTS: Record<Platform, { arch: string; installer: string; min
 const variantLabel = (v: AdminVariant) => [v.arch, v.installer_type ? `.${v.installer_type}` : '', v.min_os ? `${platformLabel(v.platform)} ${v.min_os}+` : ''].filter(Boolean).join(' · ')
 const variantOptLabel = (v: AdminVariant) => `${v.arch ? `${v.arch} · ` : ''}${v.installer_type ? `.${v.installer_type}` : platformLabel(v.platform)}`
 
-export function WorkbenchPage({ productID, onChanged }: { productID: string; onChanged: () => void }) {
+export function WorkbenchPage({ productID, isAdmin, onChanged }: { productID: string; isAdmin: boolean; onChanged: () => void }) {
   const { notify, confirm } = useFeedback()
   const [detail, setDetail] = useState<ProductDetail | null>(null)
   const [loading, setLoading] = useState(true)
@@ -26,7 +27,7 @@ export function WorkbenchPage({ productID, onChanged }: { productID: string; onC
   const [activePlatform, setActivePlatform] = useState<Platform>('ios')
   const [activeVariantID, setActiveVariantID] = useState('')
   const [publishing, setPublishing] = useState(false)
-  const [modal, setModal] = useState<null | { kind: 'product' } | { kind: 'webhook' } | { kind: 'variant'; variant: AdminVariant | null }>(null)
+  const [modal, setModal] = useState<null | { kind: 'product' } | { kind: 'webhook' } | { kind: 'variant'; variant: AdminVariant | null } | { kind: 'signing'; variant: AdminVariant }>(null)
   const [copied, setCopied] = useState(false)
   const [savingState, setSavingState] = useState(false)
 
@@ -50,6 +51,14 @@ export function WorkbenchPage({ productID, onChanged }: { productID: string; onC
   }, [activeVariants, activeVariantID])
 
   const activeVariant = activeVariants.find((v) => v.id === activeVariantID) || activeVariants[0] || null
+  // Signing endpoints are admin-only; personal tokens never see the signing entry.
+  const canSign = isAdmin && Boolean(activeVariant && canSignPlatform(activeVariant.platform))
+  const [signingOn, setSigningOn] = useState<Record<string, boolean>>({})
+  useEffect(() => {
+    if (!canSign || !activeVariant) return
+    const id = activeVariant.id
+    getVariantSigning(id).then((r) => setSigningOn((cur) => ({ ...cur, [id]: r.enabled }))).catch(() => undefined)
+  }, [canSign, activeVariant])
   const releaseRows = useMemo(() => activeVariants.flatMap((variant) => variant.releases.map((release) => ({ release, variant }))).sort((a, b) => Date.parse(b.release.created_at) - Date.parse(a.release.created_at)), [activeVariants])
   const product = detail?.product
 
@@ -101,6 +110,7 @@ export function WorkbenchPage({ productID, onChanged }: { productID: string; onC
               <span className={joinClasses('state-text', activeVariant.published ? 'state-text--on' : 'state-text--off')}>{activeVariant.published ? '已上架' : '已下架'}</span>
               <span className="wb-variant-actions">
                 <button type="button" className="text-btn" onClick={() => setModal({ kind: 'variant', variant: activeVariant })}>编辑</button><span className="dot-sep" aria-hidden="true" />
+                {canSign ? <><button type="button" className="text-btn" onClick={() => setModal({ kind: 'signing', variant: activeVariant })}>{signingOn[activeVariant.id] ? '签名 · 已开启' : '签名'}</button><span className="dot-sep" aria-hidden="true" /></> : null}
                 <button type="button" className="text-btn" onClick={() => runAction(() => updateVariant(activeVariant.id, { published: !activeVariant.published }).then(() => {}), activeVariant.published ? '平台已下架' : '平台已上架')}>{activeVariant.published ? '下架' : '上架'}</button><span className="dot-sep" aria-hidden="true" />
                 <button type="button" className="text-btn text-btn--danger" onClick={() => confirmRemove('删除平台', `将删除 ${platformLabel(activeVariant.platform)}${activeVariant.arch ? `（${activeVariant.arch}）` : ''} 及其全部版本与安装包文件。`, '删除平台', () => deleteVariant(activeVariant.id).then(() => {}), '平台已删除')}>删除</button>
               </span>
@@ -130,6 +140,7 @@ export function WorkbenchPage({ productID, onChanged }: { productID: string; onC
       )}
       {modal?.kind === 'product' ? <EditProductModal product={product} onClose={() => setModal(null)} onSaved={async () => { setModal(null); await load(); onChanged() }} />
         : modal?.kind === 'webhook' ? <WebhookModal productID={product.id} onClose={() => setModal(null)} />
+        : modal?.kind === 'signing' ? <SigningModal variant={modal.variant} onClose={() => setModal(null)} onChanged={(on) => setSigningOn((cur) => ({ ...cur, [modal.variant.id]: on }))} />
         : modal?.kind === 'variant' ? <VariantModal productID={product.id} platform={modal.variant?.platform || activePlatform} variant={modal.variant} onClose={() => setModal(null)} onSaved={async (v) => { setModal(null); setActivePlatform(v.platform); setActiveVariantID(v.id); await load(); onChanged() }} /> : null}
     </>
   )

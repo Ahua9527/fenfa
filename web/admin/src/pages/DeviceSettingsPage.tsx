@@ -6,10 +6,11 @@ import {
 } from '../lib/api'
 import { eventTypeLabel, formatDateTime, formatShortDate, joinClasses, platformLabel } from '../lib/format'
 import { navigate } from '../lib/router'
+import { SigningPanel } from './Signing'
 import type { EventItem, IOSDevice, IOSVariantOption, VariantOption } from '../types'
 
-export type DeviceSettingsView = 'devices' | 'records' | 'settings'
-const VIEWS: [DeviceSettingsView, string][] = [['devices', 'iOS 设备'], ['records', '分发记录'], ['settings', '系统设置']]
+export type DeviceSettingsView = 'devices' | 'records' | 'settings' | 'signing'
+const VIEWS: [DeviceSettingsView, string][] = [['devices', 'iOS 设备'], ['records', '分发记录'], ['settings', '系统设置'], ['signing', '签名']]
 const EVENT_TYPES = ['visit', 'click', 'download', 'install', 'bind', 'upload']
 const STAT_META = [['visit', '访问'], ['click', '点击'], ['download', '下载'], ['upload', '上传']] as const
 const EMPTY_SETTINGS = {
@@ -27,7 +28,7 @@ export function DeviceSettingsPage({ view }: { view: DeviceSettingsView }) {
           {VIEWS.map(([k, label]) => <button key={k} type="button" role="tab" className={joinClasses('seg-btn', view === k && 'seg-btn--on')} onClick={() => navigate(`/${k}`)}>{label}</button>)}
         </div>
       </div>
-      {view === 'devices' ? <DevicesPanel /> : view === 'records' ? <RecordsPanel /> : <SettingsPanel />}
+      {view === 'devices' ? <DevicesPanel /> : view === 'records' ? <RecordsPanel /> : view === 'signing' ? <SigningPanel /> : <SettingsPanel />}
     </>
   )
 }

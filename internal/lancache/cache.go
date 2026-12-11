@@ -66,8 +66,9 @@ func Handler(dir, origin string, key []byte) http.Handler {
 }
 
 func RunSync(ctx context.Context, dir, origin string, key []byte) {
+	// No overall timeout: large builds on slow links must be able to finish.
+	// The feed request has its own deadline and file downloads stop when stalled.
 	client := &http.Client{
-		Timeout: 10 * time.Minute,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -141,7 +142,27 @@ func syncFiles(ctx context.Context, client *http.Client, dir, origin string, key
 	return nil
 }
 
+// stallTimeout cancels a file download that receives no data for this long.
+const stallTimeout = time.Minute
+
+type stallReader struct {
+	r     io.Reader
+	timer *time.Timer
+}
+
+func (s stallReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if n > 0 {
+		s.timer.Reset(stallTimeout)
+	}
+	return n, err
+}
+
 func syncFile(ctx context.Context, client *http.Client, dir, dst string, file File) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stall := time.AfterFunc(stallTimeout, cancel)
+	defer stall.Stop()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, file.URL, nil)
 	if err != nil {
 		return errors.New("invalid S3 download URL")
@@ -160,7 +181,7 @@ func syncFile(ctx context.Context, client *http.Client, dir, dst string, file Fi
 	}
 	defer os.Remove(tmp.Name())
 	hash := sha256.New()
-	written, err := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(resp.Body, file.Size))
+	written, err := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(stallReader{resp.Body, stall}, file.Size))
 	_, endErr := io.CopyN(io.Discard, resp.Body, 1)
 	closeErr := tmp.Close()
 	if err != nil || closeErr != nil || !errors.Is(endErr, io.EOF) || written != file.Size || hex.EncodeToString(hash.Sum(nil)) != file.SHA256 {

@@ -13,7 +13,12 @@ import (
 )
 
 const FeedPath = "/internal/lan-cache/releases"
-const FeedLimit = 20
+
+// DefaultKeep is how many recent S3 releases the cache keeps unless --keep says otherwise.
+const DefaultKeep = 100
+
+// MaxKeep bounds the release list so it stays quick to sign and small to send.
+const MaxKeep = 500
 
 // File identifies the exact signed artifact, including when a release is re-signed in place.
 type File struct {

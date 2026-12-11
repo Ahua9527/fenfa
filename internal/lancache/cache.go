@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 )
 
@@ -65,7 +66,7 @@ func Handler(dir, origin string, key []byte) http.Handler {
 	return mux
 }
 
-func RunSync(ctx context.Context, dir, origin string, key []byte) {
+func RunSync(ctx context.Context, dir, origin string, key []byte, keep int) {
 	// No overall timeout: large builds on slow links must be able to finish.
 	// The feed request has its own deadline and file downloads stop when stalled.
 	client := &http.Client{
@@ -74,7 +75,7 @@ func RunSync(ctx context.Context, dir, origin string, key []byte) {
 		},
 	}
 	for {
-		if err := syncFiles(ctx, client, dir, origin, key); err != nil {
+		if err := syncFiles(ctx, client, dir, origin, key, keep); err != nil {
 			log.Printf("[lan-cache] %v", err)
 		}
 		select {
@@ -85,10 +86,10 @@ func RunSync(ctx context.Context, dir, origin string, key []byte) {
 	}
 }
 
-func syncFiles(ctx context.Context, client *http.Client, dir, origin string, key []byte) error {
+func syncFiles(ctx context.Context, client *http.Client, dir, origin string, key []byte, keep int) error {
 	feedCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(feedCtx, http.MethodGet, origin+FeedPath, nil)
+	req, err := http.NewRequestWithContext(feedCtx, http.MethodGet, origin+FeedPath+"?limit="+strconv.Itoa(keep), nil)
 	if err != nil {
 		return err
 	}
@@ -107,7 +108,7 @@ func syncFiles(ctx context.Context, client *http.Client, dir, origin string, key
 			Files []File `json:"files"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&feed); err != nil || !feed.OK || feed.Data.Files == nil || len(feed.Data.Files) > FeedLimit {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&feed); err != nil || !feed.OK || feed.Data.Files == nil || len(feed.Data.Files) > keep {
 		return errors.New("invalid release list")
 	}
 	files := feed.Data.Files

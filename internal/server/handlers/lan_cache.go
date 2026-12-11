@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -91,12 +92,21 @@ func LANCacheReleases(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			c.Status(http.StatusUnauthorized)
 			return
 		}
+		limit := lancache.DefaultKeep
+		if raw := c.Query("limit"); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 1 || n > lancache.MaxKeep {
+				c.Status(http.StatusBadRequest)
+				return
+			}
+			limit = n
+		}
 		var releases []store.Release
 		if err := db.Select("releases.storage_path, releases.sha256, releases.size_bytes").
 			Joins("JOIN variants ON variants.id = releases.variant_id").
 			Joins("JOIN products ON products.id = variants.product_id").
 			Where("products.published AND variants.published AND releases.storage_path LIKE 's3://%' AND length(releases.sha256) = 64 AND releases.size_bytes > 0").
-			Order("releases.created_at DESC, releases.id DESC").Limit(lancache.FeedLimit).Find(&releases).Error; err != nil {
+			Order("releases.created_at DESC, releases.id DESC").Limit(limit).Find(&releases).Error; err != nil {
 			log.Printf("[lan-cache] find releases: %v", err)
 			c.Status(http.StatusServiceUnavailable)
 			return

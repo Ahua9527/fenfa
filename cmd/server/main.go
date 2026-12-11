@@ -91,6 +91,7 @@ func main() {
 	server.RegisterRoutes(g, db, cfg)
 	go handlers.RunWebhookNotifier(db, cfg)
 	go handlers.RunBackupScheduler(db)
+	go handlers.RunDirectUploads(db, cfg)
 
 	if cfg.Server.Port == "" {
 		cfg.Server.Port = "8000"

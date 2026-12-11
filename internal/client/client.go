@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -258,7 +259,12 @@ func (c *Client) ParseApp(ctx context.Context, filePath string) (map[string]any,
 	return result, c.doMultipart(ctx, base+"/admin/api/parse-app", "app_file", filePath, nil, nil, &result)
 }
 
+// Upload sends the package straight to S3 when the server supports it, and
+// otherwise through the server.
 func (c *Client) Upload(ctx context.Context, req UploadRequest) (*UploadResult, error) {
+	if res, err := c.directUpload(ctx, req); !errors.Is(err, errDirectUnavailable) {
+		return res, err
+	}
 	fields := map[string]string{"variant_id": req.VariantID}
 	for k, v := range map[string]string{"version": req.Version, "channel": req.Channel, "min_os": req.MinOS, "changelog": req.Changelog} {
 		if v != "" {

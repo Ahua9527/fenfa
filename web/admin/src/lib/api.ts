@@ -90,7 +90,7 @@ export const createShareLink = (pid: string, input: { days: number; label?: stri
 export const deleteShareLink = (pid: string, id: string) => jsonReq<void>(`/admin/api/products/${enc(pid)}/share-links/${enc(id)}`, 'DELETE')
 export const testProductWebhook = (pid: string) => jsonReq<{ sent: boolean }>(`/admin/api/products/${enc(pid)}/webhook/test`, 'POST')
 
-export interface ParseResult { app_name?: string; bundle_id?: string; package_name?: string; version?: string; version_name?: string; build?: string | number; version_code?: number; min_os?: string; platform?: string }
+export interface ParseResult { app_name?: string; bundle_id?: string; package_name?: string; version?: string; version_name?: string; build?: string | number; version_code?: number; min_os?: string; min_sdk?: string; platform?: string }
 // File uploads go to the upload domain from system settings when one is set.
 async function uploadBase(): Promise<string> {
   const d = ((await api<{ upload_domain?: string }>('/admin/api/upload-config')).upload_domain || '').trim().replace(/\/+$/, '')

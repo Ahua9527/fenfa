@@ -308,7 +308,9 @@ func (c *Client) lanUpload(ctx context.Context, req UploadRequest) (*UploadResul
 }
 
 // LANCache returns the office cache the server names, or "" when it names
-// none, and an HTTP client for it. err is set when this machine cannot reach it.
+// none, and an HTTP client for it. err is set when this machine cannot reach it,
+// or when it answers with a server error, as a reverse proxy does (502) while
+// the cache behind it is down.
 func (c *Client) LANCache(ctx context.Context) (string, *http.Client, error) {
 	cfg, err := c.UploadConfig(ctx)
 	if err != nil || cfg.LANCacheOrigin == "" {
@@ -325,6 +327,9 @@ func (c *Client) LANCache(ctx context.Context) (string, *http.Client, error) {
 		var resp *http.Response
 		if resp, err = hc.Do(probe); err == nil {
 			resp.Body.Close()
+			if resp.StatusCode >= 500 {
+				err = fmt.Errorf("HEAD %s answered %s", origin, resp.Status)
+			}
 		}
 	}
 	return origin, hc, err

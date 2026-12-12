@@ -15,7 +15,9 @@ export const formatDate = (v?: string) => { const d = parseDate(v); return d ? `
 export const formatReleaseTime = (v?: string) => { const d = parseDate(v); return d ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}` : '' }
 export const isProfileExpired = (p?: ProvisioningProfile) => { if (!p?.expiration_date) return false; const t = new Date(p.expiration_date).getTime(); return Number.isFinite(t) && t < Date.now() }
 
+// A build still uploading to S3 shows that in place of its size, everywhere.
 export function releaseSize(r?: ReleaseItem | null): string {
+  if (r?.uploading) return '上传中'
   const b = r?.size_bytes
   if (!b || b <= 0) return ''
   const units = ['B', 'KB', 'MB', 'GB']

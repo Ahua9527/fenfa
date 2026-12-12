@@ -286,29 +286,15 @@ var errLANUnavailable = errors.New("LAN publish unavailable")
 // available in the office at once and uploads it to S3 afterwards. Once the
 // upload has started, errors are final: the cache may already have published it.
 func (c *Client) lanUpload(ctx context.Context, req UploadRequest) (*UploadResult, error) {
-	if c.UploadURL != "" || c.BaseURL == "" {
+	if req.NoLANCache || c.UploadURL != "" || c.BaseURL == "" {
 		return nil, errLANUnavailable
 	}
-	cfg, err := c.UploadConfig(ctx)
-	if err != nil || cfg.LANCacheOrigin == "" {
+	origin, hc, err := c.LANCache(ctx)
+	if origin == "" || err != nil {
 		return nil, errLANUnavailable
 	}
-	origin := NormalizeServerURL(cfg.LANCacheOrigin)
 	lan := *c
-	lan.UploadHTTP = &http.Client{Transport: &http.Transport{
-		Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext, TLSHandshakeTimeout: 10 * time.Second,
-	}}
-	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	probe, err := http.NewRequestWithContext(probeCtx, http.MethodHead, origin, nil)
-	if err != nil {
-		return nil, errLANUnavailable
-	}
-	resp, err := lan.UploadHTTP.Do(probe)
-	if err != nil {
-		return nil, errLANUnavailable
-	}
-	resp.Body.Close()
+	lan.UploadHTTP = hc
 	var result UploadResult
 	err = lan.doMultipart(ctx, origin+uploadPath(req), "app_file", req.FilePath, uploadFields(req), req.OnProgress, &result)
 	var apiErr *APIError
@@ -319,6 +305,29 @@ func (c *Client) lanUpload(ctx context.Context, req UploadRequest) (*UploadResul
 		return nil, err
 	}
 	return &result, nil
+}
+
+// LANCache returns the office cache the server names, or "" when it names
+// none, and an HTTP client for it. err is set when this machine cannot reach it.
+func (c *Client) LANCache(ctx context.Context) (string, *http.Client, error) {
+	cfg, err := c.UploadConfig(ctx)
+	if err != nil || cfg.LANCacheOrigin == "" {
+		return "", nil, err
+	}
+	origin := NormalizeServerURL(cfg.LANCacheOrigin)
+	hc := &http.Client{Transport: &http.Transport{
+		Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext, TLSHandshakeTimeout: 10 * time.Second,
+	}}
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	probe, err := http.NewRequestWithContext(probeCtx, http.MethodHead, origin, nil)
+	if err == nil {
+		var resp *http.Response
+		if resp, err = hc.Do(probe); err == nil {
+			resp.Body.Close()
+		}
+	}
+	return origin, hc, err
 }
 
 func uploadPath(req UploadRequest) string {

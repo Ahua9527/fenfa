@@ -37,7 +37,7 @@ Set `-e FENFA_MCP_ENABLED=true` (or `server.mcp_enabled`) and `FENFA_PRIMARY_DOM
 
 - Tools: `fenfa_list_products`, `fenfa_inspect_product`, `fenfa_create_product`, `fenfa_ensure_variant`, `fenfa_update_product`, `fenfa_update_variant`, `fenfa_update_release`, `fenfa_publish_product`, `fenfa_unpublish_product`, `fenfa_delete_product`, `fenfa_delete_variant`, `fenfa_delete_release`; admin tokens also get `fenfa_list_events` and `fenfa_list_devices`. Delete tools require `confirm` to repeat the resource's exact ID.
 - Resource `fenfa://skill` (the Agent Skill) and prompt `fenfa_release_workflow`.
-- Binaries cannot be uploaded over MCP. Workflow: `fenfa_create_product` → `fenfa_ensure_variant` → `fenfa release upload --variant <id>` → `fenfa_inspect_product` → `fenfa_publish_product` (refused until a published variant has a release).
+- Binaries cannot be uploaded over MCP. Workflow: `fenfa_create_product` → `fenfa_ensure_variant` → `fenfa release upload --variant <id>` → `fenfa_inspect_product` → `fenfa_publish_product` (refused until a published variant has a release). A release published through the office cache and still uploading to S3 shows `lan_only: true` in `fenfa_inspect_product`; it becomes public by itself, so do not upload it again.
 - MCP accepts only requests addressed to `primary_domain`, `secondary_domains`, or loopback. Reverse proxies must forward the original Host (nginx: `proxy_set_header Host $host;`), otherwise requests get HTTP 403.
 
 ### Personal tokens

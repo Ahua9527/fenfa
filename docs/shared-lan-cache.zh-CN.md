@@ -51,6 +51,8 @@ Caddy 将缓存域名的请求转发到 `127.0.0.1:8081`。如果两者都在 Or
 
 以下情况命令行改为直传 S3：缓存连不上，变体使用 `FENFA_SIGNING_DIR` 签名，或是 macOS 变体配置了签名策略。macOS 公证需要的 App Store Connect 密钥只留在 VPS。缓存已经开始接收文件后出错时，命令行直接报错、不再改走其他路径，因为缓存可能已经登记了这个版本，此时请先在后台确认，再重新上传。
 
+在 Runner 上运行 `fenfa doctor` 可以检查能否连上缓存，结果见 `upload.lan_cache` 一行；连不上不算失败，上传会自动跳过缓存。经缓存发布的版本，`fenfa release upload` 和 `fenfa release publish` 的结果带 `lan_only: true`，命令行会提示"办公室已可安装，上传 S3 后公开"；`fenfa release list` 的 STATUS 列显示 `uploading (office only)`，上传完成后变为 `public`。需要绕过缓存时，给上传命令加 `--no-lan-cache`。MCP 的 `fenfa_inspect_product` 同样返回 `lan_only`。
+
 缓存机需要与 VPS 相同的签名工具（zsign、OpenSSL、Java 和 apksigner），建议直接使用 Fenfa 的 Docker 镜像运行缓存模式。签名可能持续数分钟，Caddy 不要限制缓存域名的请求体大小，也不要缩短回源超时。缓存目录的 `.pending` 子目录记录尚未上传到 S3 的版本，迁移缓存时请一并保留。
 
 ## 验收分流

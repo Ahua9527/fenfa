@@ -264,6 +264,15 @@ func (a *App) runDoctor(ctx context.Context, _ []string) error {
 				add("auth.whoami", false, err.Error())
 			} else {
 				add("auth.whoami", true, "scope="+scope)
+				// An unreachable cache is not a failure: uploads then skip it.
+				switch origin, _, err := c.LANCache(ctx); {
+				case origin == "" && err == nil:
+					add("upload.lan_cache", true, "not configured; uploads go to S3 or the server")
+				case err != nil && origin != "":
+					add("upload.lan_cache", true, origin+" is unreachable from here; uploads skip it ("+err.Error()+")")
+				case err == nil:
+					add("upload.lan_cache", true, origin+" is reachable; uploads publish through it first")
+				}
 				if scope == "admin" {
 					if uc, err := c.UploadConfig(ctx); err == nil {
 						msg := "storage=" + uc.StorageType

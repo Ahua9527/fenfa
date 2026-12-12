@@ -74,6 +74,7 @@ type mcpReleaseOutput struct {
 	DownloadURL   string    `json:"download_url,omitempty"`
 	ReleaseURL    string    `json:"release_url,omitempty"`
 	IOSInstallURL string    `json:"ios_install_url,omitempty"`
+	LANOnly       bool      `json:"lan_only,omitempty" jsonschema:"Published through the office cache and still uploading to S3: only office networks can download it until it turns false on its own. Do not upload it again"`
 }
 
 type mcpInspectVariant struct {
@@ -152,6 +153,9 @@ type mcpListDevicesInput struct {
 const mcpInstructions = `Fenfa distributes app builds. Find products with fenfa_list_products, then read one with fenfa_inspect_product.
 Binaries cannot be uploaded over MCP: create the product and variant here, upload from the build host with
 "fenfa release upload <file> --variant <id> --json", then verify with fenfa_inspect_product.
+When the build host can reach the office cache, the CLI publishes through it: the release is listed at once with
+lan_only true, office networks can install it, and it becomes public by itself when the cache finishes uploading it
+to S3. Do not upload such a release again.
 Publishing, unpublishing, and deleting change what testers see; do them only when the user asks.
 Read the fenfa://skill resource for the complete operating rules.`
 
@@ -162,6 +166,8 @@ const releaseWorkflowPrompt = `Publish a new build of the Fenfa product %q%s.
 3. On the build host, upload each file with: fenfa release upload <file> --variant <variant-id> --json
    (or preview a whole batch with: fenfa release publish <files...> --product <slug> --dry-run --json).
 4. Call fenfa_inspect_product and confirm every variant has the expected version and build.
+   A release with lan_only true is still uploading from the office cache; tell the user that only office networks
+   can download it for now, and do not upload it again.
 5. Ask the user before calling fenfa_publish_product; report the page URL it returns.`
 
 // mcpCreateMu serializes find-or-create so concurrent calls cannot create
@@ -543,6 +549,6 @@ func variantOutput(v store.Variant) mcpVariantOutput {
 func releaseOutput(r store.Release) mcpReleaseOutput {
 	return mcpReleaseOutput{
 		ID: r.ID, VariantID: r.VariantID, Version: r.Version, Build: r.Build, Channel: r.Channel, MinOS: r.MinOS,
-		Changelog: r.Changelog, DownloadCount: r.DownloadCount, SizeBytes: r.SizeBytes, CreatedAt: r.CreatedAt,
+		Changelog: r.Changelog, DownloadCount: r.DownloadCount, SizeBytes: r.SizeBytes, CreatedAt: r.CreatedAt, LANOnly: r.LANOnly,
 	}
 }

@@ -435,7 +435,7 @@ func uploadResponse(c *gin.Context, db *gorm.DB, cfg *config.Config, p uploadPar
 	manifestURL := domains.Primary + "/ios/" + release.ID + "/manifest.plist"
 	return gin.H{
 		"app":     gin.H{"id": p.LegacyAppID, "name": p.ProductName, "platform": p.Platform, "bundle_id": p.Identifier, "product_id": p.ProductID, "variant_id": p.VariantID},
-		"release": gin.H{"id": release.ID, "version": release.Version, "build": release.Build, "created_at": release.CreatedAt, "notarized": release.Notarized},
+		"release": gin.H{"id": release.ID, "version": release.Version, "build": release.Build, "created_at": release.CreatedAt, "notarized": release.Notarized, "lan_only": release.LANOnly},
 		"urls": gin.H{
 			"page": domains.Primary + "/products/" + key, "release_page": fmt.Sprintf("%s/products/%s?r=%s&variant=%s", domains.Primary, key, release.ID, p.VariantID),
 			"download": domains.DownloadBase + "/d/" + release.ID, "ios_manifest": manifestURL,

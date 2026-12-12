@@ -103,6 +103,7 @@ type Release struct {
 	Changelog           string               `json:"changelog,omitempty"`
 	FileExt             string               `json:"file_ext,omitempty"`
 	FileName            string               `json:"file_name,omitempty"`
+	LANOnly             bool                 `json:"lan_only,omitempty"`
 	ProvisioningProfile *ProvisioningProfile `json:"provisioning_profile,omitempty"`
 }
 
@@ -163,7 +164,7 @@ type VariantStatsData struct {
 type UploadRequest struct {
 	VariantID, FilePath, Version, Channel, MinOS, Changelog string
 	Build                                                   int64
-	Smart                                                   bool
+	Smart, NoLANCache                                       bool // NoLANCache skips the office cache
 	OnProgress                                              func(sent, total int64)
 }
 
@@ -181,6 +182,9 @@ type UploadResult struct {
 		Version   string    `json:"version"`
 		Build     int64     `json:"build"`
 		CreatedAt time.Time `json:"created_at"`
+		// LANOnly means the office cache published it and is still uploading it
+		// to S3: only office networks can download it until then.
+		LANOnly bool `json:"lan_only"`
 	} `json:"release"`
 	URLs struct {
 		Page        string `json:"page"`

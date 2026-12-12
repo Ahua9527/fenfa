@@ -274,9 +274,13 @@ var errNoLANOnlyList = errors.New("the server cannot list LAN-only releases")
 // the digests of all LAN-only releases, whose files must stay.
 func queueLANOnly(ctx context.Context, hc *http.Client, dir, origin string, key []byte) (map[string]bool, error) {
 	// Held while listing too: re-signing changes the digest of a LAN-only
-	// release only while it holds the lock, so the list stays current.
-	PendingMu.Lock()
-	defer PendingMu.Unlock()
+	// release only while it holds the lock, so the list stays current. While
+	// an upload holds it, which can take long, the list only keeps files and
+	// a later sync queues the releases.
+	locked := PendingMu.TryLock()
+	if locked {
+		defer PendingMu.Unlock()
+	}
 	var all []LANOnly
 	for after := ""; ; {
 		var page struct {
@@ -312,7 +316,7 @@ func queueLANOnly(ctx context.Context, hc *http.Client, dir, origin string, key 
 			continue
 		}
 		keep[r.SHA256] = true
-		if queued[r.ID] || !holdsFile(dir, r) {
+		if !locked || queued[r.ID] || !holdsFile(dir, r) {
 			continue
 		}
 		if err := AddPending(dir, Pending{ReleaseID: r.ID, SHA256: r.SHA256}); err != nil {

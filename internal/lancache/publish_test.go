@@ -134,6 +134,19 @@ func TestSyncQueuesLANOnlyReleasesWithoutRecord(t *testing.T) {
 	}
 	srv := f.start(t)
 
+	// While an upload holds the lock, the sync does not wait: it keeps the
+	// files and queues nothing.
+	PendingMu.Lock()
+	err := syncFiles(context.Background(), http.DefaultClient, dir, srv.URL, []byte("key"), 10)
+	PendingMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids, _ := ListPending(dir); len(ids) != 1 || !exists(dir, digest(good)) {
+		t.Fatalf("sync during an upload: pending %v, file kept %v", ids, exists(dir, digest(good)))
+	}
+	f.afters = nil
+
 	if err := syncFiles(context.Background(), http.DefaultClient, dir, srv.URL, []byte("key"), 10); err != nil {
 		t.Fatal(err)
 	}

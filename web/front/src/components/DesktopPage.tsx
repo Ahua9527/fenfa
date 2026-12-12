@@ -137,7 +137,7 @@ export function DesktopPage({ data, client, releaseParam }: { data: ProductPaylo
               <MobileCard
                 title={iosPlatformLabel(iosRel?.device_family)} badge={client.ipad && iosRel ? '推荐' : undefined} danger={isProfileExpired(iosRel?.provisioning_profile)}
                 sizeText={isProfileExpired(iosRel?.provisioning_profile) ? '签名已过期' : releaseSize(iosRel)}
-                req={[requirementsLabel('ios', iosVariant.min_os, iosRel?.min_os, iosRel?.provisioning_profile), releaseLabel(iosRel)].filter(Boolean).join(' · ')} qr={iosQr} qrAlt="iOS 扫码安装二维码"
+                req={[requirementsLabel('ios', iosVariant.min_os, iosRel?.min_os, iosRel?.provisioning_profile, undefined, iosRel?.device_family), releaseLabel(iosRel)].filter(Boolean).join(' · ')} qr={iosQr} qrAlt="iOS 扫码安装二维码"
                 action={client.ipad && iosRel ? <a className="mob-pill mob-pill--rec" href={iosUrl} onClick={() => track(iosVariant, iosRel, iosUrl)}>安装</a> : (
                   <button type="button" className={joinClasses('mob-pill', copiedKey === 'ios' && 'mob-pill--done')} disabled={!iosRel || isProfileExpired(iosRel.provisioning_profile)} onClick={async () => { if (iosUrl && (await copyText(iosUrl))) { setCopiedKey('ios'); track(iosVariant, iosRel, iosUrl) } }}>
                     <span>{copiedKey === 'ios' ? '已复制链接' : '复制链接'}</span>

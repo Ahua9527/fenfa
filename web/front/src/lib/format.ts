@@ -50,9 +50,10 @@ export const changelogLines = (c?: string) =>
 
 export const firstLine = (c?: string) => changelogLines(c)[0] || ''
 
-export function requirementsLabel(p: Platform, vMin?: string, rMin?: string, prof?: ProvisioningProfile, arch?: string): string {
+export function requirementsLabel(p: Platform, vMin?: string, rMin?: string, prof?: ProvisioningProfile, arch?: string, family?: string): string {
   const m = cleanMinOS(rMin || vMin)
-  if (p === 'ios') return [m ? `iOS ${m} 或更新` : '需要 iOS', prof?.profile_type === 'ad-hoc' ? 'Ad-Hoc' : prof?.provisions_all_devices ? '企业签名' : ''].filter(Boolean).join(' · ')
+  const ios = family === 'ipad' ? 'iPadOS' : 'iOS'
+  if (p === 'ios') return [m ? `${ios} ${m} 或更新` : `需要 ${ios}`,prof?.profile_type === 'ad-hoc' ? 'Ad-Hoc' : prof?.provisions_all_devices ? '企业签名' : ''].filter(Boolean).join(' · ')
   if (p === 'android') return [m ? `Android ${m} 或更新` : '需要 Android', archLabel(arch)].filter(Boolean).join(' · ')
   if (p === 'macos') return m ? `macOS ${m} 或更新` : '需要 macOS'
   if (p === 'windows') return [m ? `Windows ${m} 或更新` : '需要 Windows', '已签名'].filter(Boolean).join(' · ')

@@ -66,10 +66,26 @@ type lanPublishCommit struct {
 	Icon         []byte `json:"icon,omitempty"`
 	ClientIP     string `json:"client_ip"`
 	UserAgent    string `json:"user_agent"`
+	// Request is what the uploader sent the cache, when it sent a request key.
+	Request *uploadRequest `json:"request,omitempty"`
+}
+
+// lanPublishReceipt is the receipt to record for a LAN publish, or nil when
+// the uploader sent no request key.
+func lanPublishReceipt(c *gin.Context, req *uploadRequest, variantID string) (*store.UploadReceipt, bool) {
+	if req == nil {
+		return nil, true
+	}
+	r, err := req.receipt(variantID)
+	if err != nil {
+		errJSON(c, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+		return nil, false
+	}
+	return r, true
 }
 
 // lanPublishTarget loads the variant of a LAN publish and checks that the
-// caller may upload to it and that its releases can be stored in private S3.
+// caller may upload to it.
 func lanPublishTarget(c *gin.Context, db *gorm.DB, variantID, fileName string) (uploadTarget, bool) {
 	target, err := loadUploadTarget(db, strings.TrimSpace(variantID))
 	if err == nil && !middleware.PrincipalFrom(c).CanAccessProduct(target.Product.ID) {
@@ -83,24 +99,33 @@ func lanPublishTarget(c *gin.Context, db *gorm.DB, variantID, fileName string) (
 		errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "file extension mismatch")
 		return target, false
 	}
+	return target, true
+}
+
+// lanPublishStorage checks that new releases can be stored in private S3.
+// A retry answered from its receipt needs no storage, so it is checked after.
+func lanPublishStorage(c *gin.Context, db *gorm.DB) bool {
 	if settings, _ := getCachedSettings(db); settings.StorageType != "s3" {
 		errJSON(c, http.StatusConflict, lanPublishUnavailable, "LAN publishing needs S3 storage")
-		return target, false
+		return false
 	} else if _, err := privateS3Client(settings); err != nil {
 		errJSON(c, http.StatusConflict, lanPublishUnavailable, err.Error())
-		return target, false
+		return false
 	}
-	return target, true
+	return true
 }
 
 // LANPublishPrepare returns the variant and the decrypted signing materials.
 // Variants signed from FENFA_SIGNING_DIR, and macOS variants, which need the
 // App Store Connect key to notarize, are left to the normal upload paths.
+// When the request key already has a release, it answers with that release
+// instead ("replayed": true), and the cache passes it on to the uploader.
 func LANPublishPrepare(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req struct {
-			VariantID string `json:"variant_id"`
-			FileName  string `json:"file_name"`
+			VariantID string         `json:"variant_id"`
+			FileName  string         `json:"file_name"`
+			Request   *uploadRequest `json:"request,omitempty"`
 		}
 		if c.ShouldBindJSON(&req) != nil {
 			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "variant_id and file_name are required")
@@ -108,6 +133,10 @@ func LANPublishPrepare(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 		}
 		target, ok := lanPublishTarget(c, db, req.VariantID, req.FileName)
 		if !ok {
+			return
+		}
+		p := plainUploadParams(target, uploadFields{})
+		if p.Receipt, ok = lanPublishReceipt(c, req.Request, target.Variant.ID); !ok || answerReplay(c, db, cfg, p) || !lanPublishStorage(c, db) {
 			return
 		}
 		platform := target.Variant.Platform
@@ -153,7 +182,7 @@ func LANPublishProfile(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			return
 		}
 		target, ok := lanPublishTarget(c, db, req.VariantID, ".ipa")
-		if !ok {
+		if !ok || !lanPublishStorage(c, db) {
 			return
 		}
 		src, err := findSigningSource(db, cfg.Server.SigningDir, target.Variant.ID, "ios")
@@ -171,7 +200,10 @@ func LANPublishProfile(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 	}
 }
 
-// LANPublishCommit records a package the cache has stored as a LAN-only release.
+// LANPublishCommit records a package the cache has stored as a LAN-only
+// release. When another upload with the same request key was recorded first,
+// it answers with that release ("replayed": true) and records nothing; the
+// cache must then not queue its own file.
 func LANPublishCommit(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var in lanPublishCommit
@@ -187,6 +219,9 @@ func LANPublishCommit(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 		p := plainUploadParams(target, uploadFields{Version: in.Version, Channel: in.Channel, MinOS: in.MinOS, Changelog: in.Changelog})
 		p.Build, p.Identifier = in.Build, coalesceFirstNonEmpty(in.Identifier, p.Identifier)
 		p.BackfillIdentifier = target.Variant.Identifier == "" && p.Identifier != ""
+		if p.Receipt, ok = lanPublishReceipt(c, in.Request, target.Variant.ID); !ok || answerReplay(c, db, cfg, p) || !lanPublishStorage(c, db) {
+			return
+		}
 		release := newUploadRelease(p, "rel_"+randHexN(8), ext)
 		release.FileName = safeUploadFilename(in.FileName, ext)
 		release.SHA256, release.SizeBytes, release.Notarized, release.LANOnly = in.SHA256, in.Size, in.Notarized, true
@@ -201,6 +236,9 @@ func LANPublishCommit(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			icon = nil
 		}
 		if err := recordRelease(db, p, &release, profile, icon, in.ClientIP, in.UserAgent, nil); err != nil {
+			if errors.Is(err, errReceiptTaken) && answerReplay(c, db, cfg, p) {
+				return
+			}
 			errJSON(c, http.StatusInternalServerError, "DB", err.Error())
 			return
 		}

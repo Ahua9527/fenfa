@@ -16,6 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/openprx/fenfa/internal/config"
 	s3client "github.com/openprx/fenfa/internal/s3"
@@ -51,6 +52,23 @@ type directUploadRequest struct {
 	Channel   string `json:"channel"`
 	MinOS     string `json:"min_os"`
 	Changelog string `json:"changelog"`
+	// Optional, see uploadRequest.
+	RequestKey   string `json:"request_key"`
+	SourceSHA256 string `json:"source_sha256"`
+}
+
+// directUploadReceipt is the receipt to record for a direct upload, or nil
+// when it was started without a request key.
+func directUploadReceipt(s store.UploadSession) (*store.UploadReceipt, error) {
+	r := uploadRequest{
+		RequestKey: s.RequestKey, SourceSHA256: s.SourceSHA256, Smart: s.Smart, Version: s.Version,
+		Channel: s.Channel, MinOS: s.MinOS, Changelog: s.Changelog,
+	}
+	// Processing uses only a positive build; anything else means none was sent.
+	if s.Build > 0 {
+		r.Build = &s.Build
+	}
+	return r.receipt(s.VariantID)
 }
 
 // directUploadClient returns the S3 client for direct uploads, or an error
@@ -111,17 +129,26 @@ func StartDirectUpload(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "file extension mismatch")
 			return
 		}
-		settings, _ := getCachedSettings(db)
-		cloud, err := directUploadClient(cfg, settings)
-		if err != nil {
-			errJSON(c, http.StatusConflict, "DIRECT_UPLOAD_UNAVAILABLE", err.Error())
-			return
-		}
 		s := store.UploadSession{
 			ID: "upl_" + randHexN(8), ProductID: target.Product.ID, VariantID: target.Variant.ID, ReleaseID: "rel_" + randHexN(8),
 			FileName: safeUploadFilename(req.FileName, ext), SizeBytes: req.Size, PartSize: directPartSize, Smart: req.Smart,
 			Version: req.Version, Build: req.Build, Channel: req.Channel, MinOS: req.MinOS, Changelog: req.Changelog,
 			ClientIP: c.ClientIP(), UserAgent: c.Request.UserAgent(), Status: directUploading,
+			RequestKey: req.RequestKey, SourceSHA256: req.SourceSHA256,
+		}
+		p := plainUploadParams(target, uploadFields{})
+		if p.Receipt, err = directUploadReceipt(s); err != nil {
+			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+			return
+		}
+		if answerReplay(c, db, cfg, p) {
+			return
+		}
+		settings, _ := getCachedSettings(db)
+		cloud, err := directUploadClient(cfg, settings)
+		if err != nil {
+			errJSON(c, http.StatusConflict, "DIRECT_UPLOAD_UNAVAILABLE", err.Error())
+			return
 		}
 		s.PartSize = multipartPartSize(req.Size)
 		s.ObjectKey = releaseS3Key(s.ProductID, s.VariantID, s.ReleaseID, s.FileName)
@@ -265,6 +292,7 @@ func RunDirectUploads(db *gorm.DB, cfg *config.Config) {
 		processDirectUpload(db, cfg, id)
 	}
 	expireDirectUploads(db, cfg)
+	retryObjectCleanups(db, cfg)
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	for {
@@ -273,6 +301,7 @@ func RunDirectUploads(db *gorm.DB, cfg *config.Config) {
 			processDirectUpload(db, cfg, id)
 		case <-ticker.C:
 			expireDirectUploads(db, cfg)
+			retryObjectCleanups(db, cfg)
 		}
 	}
 }
@@ -298,13 +327,54 @@ func processDirectUpload(db *gorm.DB, cfg *config.Config, id string) {
 	failDirectUpload(db, s.ID, fail)
 	cleanup, stop := context.WithTimeout(context.Background(), 30*time.Second)
 	defer stop()
-	if err := cloud.Delete(cleanup, s.ObjectKey); err != nil {
-		log.Printf("[direct-upload] %s: delete uploaded object: %v", s.ID, err)
+	deleteAttemptObject(cleanup, db, cloud, s.ObjectKey)
+}
+
+// deleteAttemptObject deletes an S3 object that only an upload attempt
+// without a recorded release uses. When that fails, the key is kept and
+// retryObjectCleanups deletes it later.
+func deleteAttemptObject(ctx context.Context, db *gorm.DB, cloud *s3client.Client, key string) {
+	err := cloud.Delete(ctx, key)
+	if err == nil {
+		return
+	}
+	log.Printf("[upload] delete %s: %v; will retry", key, err)
+	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&store.ObjectCleanup{ObjectKey: key, CreatedAt: time.Now()}).Error; err != nil {
+		log.Printf("[upload] remember %s for deletion: %v", key, err)
+	}
+}
+
+// retryObjectCleanups deletes the objects deleteAttemptObject could not.
+func retryObjectCleanups(db *gorm.DB, cfg *config.Config) {
+	var keys []string
+	if err := db.Model(&store.ObjectCleanup{}).Pluck("object_key", &keys).Error; err != nil || len(keys) == 0 {
+		return
+	}
+	settings, _ := getCachedSettings(db)
+	cloud, err := directUploadClient(cfg, settings)
+	if err != nil {
+		log.Printf("[upload] %d objects wait for deletion: %v", len(keys), err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	for _, key := range keys {
+		if err := cloud.Delete(ctx, key); err != nil {
+			log.Printf("[upload] delete %s: %v; will retry", key, err)
+			continue
+		}
+		if err := db.Delete(&store.ObjectCleanup{}, "object_key = ?", key).Error; err != nil {
+			log.Printf("[upload] forget deleted %s: %v", key, err)
+		}
 	}
 }
 
 func runDirectUpload(ctx context.Context, db *gorm.DB, cfg *config.Config, cloud *s3client.Client, s store.UploadSession) *uploadFailure {
 	target, err := loadUploadTarget(db, s.VariantID)
+	if err != nil {
+		return &uploadFailure{http.StatusBadRequest, "BAD_REQUEST", err.Error()}
+	}
+	receipt, err := directUploadReceipt(s)
 	if err != nil {
 		return &uploadFailure{http.StatusBadRequest, "BAD_REQUEST", err.Error()}
 	}
@@ -327,6 +397,9 @@ func runDirectUpload(ctx context.Context, db *gorm.DB, cfg *config.Config, cloud
 	if preSize != s.SizeBytes {
 		return &uploadFailure{http.StatusBadRequest, "SIZE_MISMATCH", "the uploaded file does not match the declared size"}
 	}
+	if receipt != nil && preHash != receipt.SourceSHA256 {
+		return &uploadFailure{http.StatusBadRequest, "SOURCE_SHA256_MISMATCH", "the uploaded file does not match source_sha256"}
+	}
 	if requiresZipMagic(ext) && !hasZipMagicFile(destPath) {
 		return &uploadFailure{http.StatusBadRequest, "BAD_FILE", "invalid archive"}
 	}
@@ -342,12 +415,29 @@ func runDirectUpload(ctx context.Context, db *gorm.DB, cfg *config.Config, cloud
 		}
 		p = smartUploadParams(target, fields, parsed)
 	}
+	p.Receipt = receipt
 	release := newUploadRelease(p, s.ReleaseID, ext)
 	release.FileName = s.FileName
 	var fail *uploadFailure
 	keepLocal, fail = finishUpload(ctx, db, cfg, p, &release, destPath, preHash, preSize, true, s.ClientIP, s.UserAgent, func(tx *gorm.DB) error {
 		return tx.Model(&store.UploadSession{}).Where("id = ?", s.ID).Updates(map[string]any{"status": directDone, "identifier": p.Identifier}).Error
 	})
+	if fail != nil && fail.Code == receiptTaken {
+		// Another upload with the same request key was recorded first; this
+		// one's object is deleted and the upload reports that release.
+		rel, replayFail := replayUploadReceipt(db, p.Receipt)
+		if replayFail != nil {
+			return replayFail
+		}
+		if rel == nil {
+			return fail
+		}
+		deleteAttemptObject(ctx, db, cloud, s.ObjectKey)
+		if err := db.Model(&store.UploadSession{}).Where("id = ?", s.ID).Updates(map[string]any{"status": directDone, "release_id": rel.ID}).Error; err != nil {
+			return &uploadFailure{http.StatusInternalServerError, "DB", err.Error()}
+		}
+		return nil
+	}
 	if fail == nil && keepLocal {
 		// Storage was switched to local while the package was processed.
 		if err := cloud.Delete(ctx, s.ObjectKey); err != nil {

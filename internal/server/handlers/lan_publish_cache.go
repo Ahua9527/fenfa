@@ -4,6 +4,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -143,11 +144,19 @@ func (p *lanPublisher) upload(smart bool) gin.HandlerFunc {
 				ID string `json:"id"`
 			} `json:"release"`
 		}
-		if err := json.Unmarshal(result, &created); err == nil {
+		err = json.Unmarshal(result, &created)
+		if err == nil {
 			err = lancache.AddPending(p.dir, lancache.Pending{ReleaseID: created.Release.ID, SHA256: sha})
 		}
 		if err != nil {
+			// The release is recorded but will not reach S3, so it stays
+			// office-only. Not an answer the uploader falls back on, as
+			// uploading again would record a second release.
 			log.Printf("[lan-publish] could not queue %s for S3: %v", created.Release.ID, err)
+			errJSON(c, http.StatusInternalServerError, "LAN_QUEUE_FAILED", fmt.Sprintf(
+				"release %s was recorded and can be installed in the office, but the office cache could not queue its upload to S3 (%v), so it will not become public. Do not upload it again: fix the cache's storage, then delete the release and upload it again",
+				created.Release.ID, err))
+			return
 		}
 		select {
 		case p.wake <- struct{}{}:

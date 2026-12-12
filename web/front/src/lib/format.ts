@@ -10,7 +10,8 @@ export const platformLabel = (p: Platform | string) => PLATFORMS[p as Platform] 
 // iOS builds report which devices they support; older builds without it are shown as iOS.
 export const iosPlatformLabel = (family?: string) => (family === 'ipad' ? 'iPadOS' : family === 'iphone,ipad' ? 'iOS · iPadOS' : 'iOS')
 export const joinClasses = (...parts: Array<string | false | null | undefined>) => parts.filter(Boolean).join(' ')
-export const cleanMinOS = (v?: string) => (v || '').replace(/^iOS\s+/i, '').replace(/\.0$/, '')
+// The server stores parsed minimums with the platform name ("iOS 17.0", "Android 26"); callers add their own.
+export const cleanMinOS = (v?: string) => (v || '').replace(/^(iOS|Android)\s+/i, '').replace(/\.0$/, '')
 export const formatDate = (v?: string) => { const d = parseDate(v); return d ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())}` : '' }
 export const formatReleaseTime = (v?: string) => { const d = parseDate(v); return d ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}` : '' }
 export const isProfileExpired = (p?: ProvisioningProfile) => { if (!p?.expiration_date) return false; const t = new Date(p.expiration_date).getTime(); return Number.isFinite(t) && t < Date.now() }

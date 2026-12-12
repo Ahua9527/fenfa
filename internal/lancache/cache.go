@@ -121,6 +121,16 @@ func syncFiles(ctx context.Context, client *http.Client, dir, origin string, key
 		}
 		wanted[file.SHA256] = true
 	}
+	// Before the downloads below, which can take long, so a release whose
+	// upload record was lost is queued again at once. LAN-only releases beyond
+	// the list above still need their files here.
+	lanOnly, listErr := queueLANOnly(ctx, client, dir, origin, key)
+	if errors.Is(listErr, errNoLANOnlyList) {
+		listErr = nil
+	}
+	for digest := range lanOnly {
+		wanted[digest] = true
+	}
 	pending, err := ListPending(dir)
 	if err != nil {
 		return err
@@ -141,13 +151,9 @@ func syncFiles(ctx context.Context, client *http.Client, dir, origin string, key
 			log.Printf("[lan-cache] sync %s: %v", file.SHA256, err)
 		}
 	}
-	// LAN-only releases beyond the list above still need their files here.
-	lanOnly, err := queueLANOnly(ctx, client, dir, origin, key)
-	if err != nil && !errors.Is(err, errNoLANOnlyList) {
-		return fmt.Errorf("list LAN-only releases: %w", err)
-	}
-	for digest := range lanOnly {
-		wanted[digest] = true
+	if listErr != nil {
+		// Without the list, any file may still be a LAN-only release's.
+		return fmt.Errorf("list LAN-only releases: %w", listErr)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {

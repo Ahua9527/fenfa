@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/openprx/fenfa/internal/client"
@@ -212,14 +213,18 @@ func uploadPending(ctx context.Context, hc *http.Client, parts *client.Client, d
 			URL string `json:"url"`
 		} `json:"parts"`
 	}
-	err = PostJSON(ctx, hc, origin, key, "", "/internal/lan-cache/uploads/start", map[string]string{"release_id": p.ReleaseID}, &start)
+	// The server takes the upload only while sha256 is the release's file,
+	// so a record left with a file the release no longer has cannot make it
+	// public. It answers 410 then, and the sync queues the current file.
+	err = PostJSON(ctx, hc, origin, key, "", "/internal/lan-cache/uploads/start", map[string]string{"release_id": p.ReleaseID, "sha256": p.SHA256}, &start)
 	if gone(err) {
+		log.Printf("[lan-cache] %s no longer waits for file %s: %v", p.ReleaseID, p.SHA256, err)
 		return RemovePending(dir, p.ReleaseID)
 	}
 	if err != nil {
 		return err
 	}
-	ref := map[string]any{"release_id": p.ReleaseID, "key": start.Key, "upload_id": start.UploadID}
+	ref := map[string]any{"release_id": p.ReleaseID, "sha256": p.SHA256, "key": start.Key, "upload_id": start.UploadID}
 	f, err := os.Open(filepath.Join(dir, p.SHA256))
 	var etags []string
 	if err == nil {
@@ -268,6 +273,12 @@ type LANOnly struct {
 // errNoLANOnlyList means the server is older than LANOnlyPath.
 var errNoLANOnlyList = errors.New("the server cannot list LAN-only releases")
 
+var requeues atomic.Bool
+
+// Requeues reports whether the server answered the last LAN-only list, so
+// this cache queues a release whose upload record is missing by itself.
+func Requeues() bool { return requeues.Load() }
+
 // queueLANOnly gives an upload record back to each LAN-only release that has
 // none, when this cache holds its file with the digest the server has now: the
 // server recorded the release but its reply to the cache was lost. It returns
@@ -291,6 +302,7 @@ func queueLANOnly(ctx context.Context, hc *http.Client, dir, origin string, key 
 		cancel()
 		var originErr *OriginError
 		if errors.As(err, &originErr) && originErr.Status == http.StatusNotFound {
+			requeues.Store(false)
 			return nil, errNoLANOnlyList
 		}
 		if err != nil {
@@ -302,6 +314,7 @@ func queueLANOnly(ctx context.Context, hc *http.Client, dir, origin string, key 
 		}
 		after = page.Releases[len(page.Releases)-1].ID
 	}
+	requeues.Store(true)
 	pending, err := ListPending(dir)
 	if err != nil {
 		return nil, err

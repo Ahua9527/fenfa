@@ -191,9 +191,11 @@ func (p *lanPublisher) upload(smart bool) gin.HandlerFunc {
 			// office-only. Not an answer the uploader falls back on, as
 			// uploading again would record a second release.
 			log.Printf("[lan-publish] could not queue %s for S3: %v", created.Release.ID, err)
-			errJSON(c, http.StatusInternalServerError, "LAN_QUEUE_FAILED", fmt.Sprintf(
-				"release %s was recorded and can be installed in the office, but the office cache could not queue its upload to S3 (%v), so it is not public yet. Do not upload it again: once the cache's storage is fixed, the cache queues it within a few minutes by itself. If it is still office-only after that, delete the release and upload it again",
-				created.Release.ID, err))
+			msg := "release %[1]s was recorded and can be installed in the office, but the office cache could not queue its upload to S3 (%[2]v), so it will not become public. Do not upload it again: fix the cache's storage, then delete the release and upload it again"
+			if lancache.Requeues() {
+				msg = "release %[1]s was recorded and can be installed in the office, but the office cache could not queue its upload to S3 (%[2]v), so it is not public yet. Do not upload it again or delete it: once the cache's storage works, the cache queues it by itself on its next sync, and its log shows \"queued %[1]s for S3 again\""
+			}
+			errJSON(c, http.StatusInternalServerError, "LAN_QUEUE_FAILED", fmt.Sprintf(msg, created.Release.ID, err))
 			return
 		}
 		select {

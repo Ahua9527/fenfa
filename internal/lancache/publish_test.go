@@ -32,6 +32,8 @@ type fakeServer struct {
 	afters   []string
 	parts    map[string][]byte // uploaded bytes by release ID
 	complete []string
+	shas     []string // sha256 sent with start and complete
+	feed     []File
 }
 
 func (f *fakeServer) start(t *testing.T) *httptest.Server {
@@ -46,11 +48,16 @@ func (f *fakeServer) start(t *testing.T) *httptest.Server {
 		raw, _ := io.ReadAll(r.Body)
 		var body struct {
 			ReleaseID string `json:"release_id"`
+			SHA256    string `json:"sha256"`
 		}
 		_ = json.Unmarshal(raw, &body)
 		switch r.URL.Path {
 		case FeedPath:
-			reply(map[string]any{"files": []File{}})
+			files := f.feed
+			if files == nil {
+				files = []File{}
+			}
+			reply(map[string]any{"files": files})
 		case LANOnlyPath:
 			if f.lanOnly == nil {
 				w.WriteHeader(http.StatusNotFound)
@@ -70,9 +77,11 @@ func (f *fakeServer) start(t *testing.T) *httptest.Server {
 			}
 			reply(map[string]any{"releases": page})
 		case "/internal/lan-cache/uploads/start":
+			f.shas = append(f.shas, body.SHA256)
 			reply(map[string]any{"key": "k", "upload_id": "u", "part_size": 1 << 20, "parts": []map[string]string{{"url": srv.URL + "/part/" + body.ReleaseID}}})
 		case "/internal/lan-cache/uploads/complete":
 			f.complete = append(f.complete, body.ReleaseID)
+			f.shas = append(f.shas, body.SHA256)
 			reply(map[string]any{})
 		default:
 			if id, ok := strings.CutPrefix(r.URL.Path, "/part/"); ok {
@@ -150,6 +159,9 @@ func TestSyncQueuesLANOnlyReleasesWithoutRecord(t *testing.T) {
 	if err := syncFiles(context.Background(), http.DefaultClient, dir, srv.URL, []byte("key"), 10); err != nil {
 		t.Fatal(err)
 	}
+	if !Requeues() {
+		t.Fatal("Requeues() = false after the server listed LAN-only releases")
+	}
 	if len(f.afters) != 2 || f.afters[0] != "" || f.afters[1] != "rel_a0499" {
 		t.Fatalf("pages asked after %q", f.afters)
 	}
@@ -180,6 +192,10 @@ func TestSyncQueuesLANOnlyReleasesWithoutRecord(t *testing.T) {
 	if digest(f.parts["rel_good"]) != digest(good) || len(f.complete) != 1 || f.complete[0] != "rel_good" {
 		t.Fatalf("uploaded %q for %v", f.parts["rel_good"], f.complete)
 	}
+	// The server takes the upload only for the file the release has.
+	if len(f.shas) != 2 || f.shas[0] != digest(good) || f.shas[1] != digest(good) {
+		t.Fatalf("start and complete named files %q", f.shas)
+	}
 	if path, _ := pendingPath(dir, "rel_good"); exists(filepath.Dir(path), filepath.Base(path)) {
 		t.Fatal("upload record kept after the upload")
 	}
@@ -198,6 +214,7 @@ func TestSyncWithoutLANOnlyList(t *testing.T) {
 		{"list fails", &fakeServer{lanOnly: []LANOnly{}, failList: true}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			requeues.Store(true)
 			dir := t.TempDir()
 			writeOld(t, filepath.Join(dir, digest(unused)), unused)
 			srv := tc.f.start(t)
@@ -205,6 +222,47 @@ func TestSyncWithoutLANOnlyList(t *testing.T) {
 			if (err != nil) != tc.wantKept || exists(dir, digest(unused)) != tc.wantKept {
 				t.Fatalf("err = %v, file kept = %v", err, exists(dir, digest(unused)))
 			}
+			// Only a server that lists LAN-only releases gets lost records queued again.
+			if Requeues() != tc.wantKept {
+				t.Fatalf("Requeues() = %v", Requeues())
+			}
 		})
+	}
+}
+
+// R1-2: a lost record is queued again before the sync downloads older builds
+// from S3, which can take long.
+func TestSyncQueuesBeforeDownloads(t *testing.T) {
+	dir := t.TempDir()
+	build := []byte("signed build")
+	writeOld(t, filepath.Join(dir, digest(build)), build)
+	release := make(chan struct{})
+	slow := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer slow.Close()
+	f := &fakeServer{
+		lanOnly: []LANOnly{{ID: "rel_lost", SHA256: digest(build), Size: int64(len(build))}},
+		feed:    []File{{SHA256: digest([]byte("older build")), Size: 11, URL: slow.URL + "/older"}},
+		parts:   map[string][]byte{},
+	}
+	srv := f.start(t)
+	done := make(chan error)
+	go func() { done <- syncFiles(context.Background(), slow.Client(), dir, srv.URL, []byte("key"), 10) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if pending, _ := ListPending(dir); len(pending) == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	pending, _ := ListPending(dir)
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].ReleaseID != "rel_lost" {
+		t.Fatalf("pending while downloading = %+v, want rel_lost", pending)
 	}
 }

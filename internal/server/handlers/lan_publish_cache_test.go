@@ -321,3 +321,91 @@ func TestLANPublishLostReplyIsQueuedAgain(t *testing.T) {
 		t.Fatalf("queued file digest %s, %v", got, err)
 	}
 }
+
+// R1-1: the cache queued a release's file, then re-signing replaced the file
+// on the server (its reply to the cache lost, so its commit came late). The
+// server refuses the upload of the old file, of the same size, and the
+// release stays LAN-only until the cache queues its current file.
+func TestLANCacheUploadOfReplacedFileIsRefused(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := openHandlerTestDB(t)
+	cfg := config.Default()
+	cfg.Server.LANCache.Key = []byte("key")
+	v := seedVariant(t, db, "linux", "com.example.linux")
+	db.Model(&store.SystemSettings{}).Where("id = ?", "default").Updates(map[string]any{
+		"storage_type": "s3", "s3_endpoint": "https://s3.example.invalid", "s3_bucket": "bucket", "s3_access_key": "ak", "s3_secret_key": "sk",
+	})
+	old, cur := []byte("signed for old devices"), []byte("signed for new devices")
+	rel := store.Release{ID: "rel_resigned", VariantID: v.ID, Version: "1.0", SHA256: receiptSHA(old), SizeBytes: int64(len(old)), LANOnly: true, StoragePath: "s3://uploads/rel_resigned/app.tar.gz"}
+	if err := db.Create(&rel).Error; err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, b := range [][]byte{old, cur} {
+		if err := os.WriteFile(filepath.Join(dir, receiptSHA(b)), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := gin.New()
+	internal := server.Group("/internal/lan-cache", RequireLANCache(cfg))
+	internal.GET(strings.TrimPrefix(lancache.FeedPath, "/internal/lan-cache"), LANCacheReleases(db))
+	internal.GET(strings.TrimPrefix(lancache.LANOnlyPath, "/internal/lan-cache"), LANCacheLANOnly(db))
+	internal.POST("/uploads/start", LANCacheUploadStart(db))
+	origin := httptest.NewServer(server)
+	defer origin.Close()
+	sync := func(want string) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { lancache.RunSync(ctx, dir, origin.URL, cfg.Server.LANCache.Key, 10); close(done) }()
+		deadline := time.Now().Add(10 * time.Second)
+		for !hasPending(t, dir, rel.ID, want) && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		cancel()
+		<-done
+		if !hasPending(t, dir, rel.ID, want) {
+			t.Fatalf("pending = %+v, want %s with %s", pendingIDs(t, dir), rel.ID, want)
+		}
+	}
+
+	// The record is written while the server still has the old file ...
+	sync(receiptSHA(old))
+	// ... and the re-signed file is recorded after.
+	db.Model(&store.Release{}).Where("id = ?", rel.ID).Updates(map[string]any{"sha256": receiptSHA(cur), "size_bytes": len(cur)})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { lancache.RunUploads(ctx, dir, origin.URL, cfg.Server.LANCache.Key, nil); close(done) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for len(pendingIDs(t, dir)) != 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if ids := pendingIDs(t, dir); len(ids) != 0 {
+		t.Fatalf("record of the old file kept: %v", ids)
+	}
+	if db.First(&rel, "id = ?", rel.ID); !rel.LANOnly {
+		t.Fatal("release left LAN-only with the old file")
+	}
+	// The next sync queues the current file.
+	sync(receiptSHA(cur))
+
+	// The file can also change between start and complete.
+	rr := postReceiptJSON(t, LANCacheUploadComplete(db), gin.H{"release_id": rel.ID, "sha256": receiptSHA(old), "key": "k", "upload_id": "u", "etags": []string{`"e"`}})
+	if rr.Code != http.StatusGone || errorCode(t, rr) != "FILE_CHANGED" {
+		t.Fatalf("complete with the old file: %d %s", rr.Code, rr.Body)
+	}
+	if db.First(&rel, "id = ?", rel.ID); !rel.LANOnly {
+		t.Fatal("complete with the old file made the release public")
+	}
+}
+
+func hasPending(t *testing.T, dir, id, sha string) bool {
+	t.Helper()
+	pending, err := lancache.ListPending(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(pending) == 1 && pending[0].ReleaseID == id && pending[0].SHA256 == sha
+}

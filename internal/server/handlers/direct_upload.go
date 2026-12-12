@@ -16,6 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/openprx/fenfa/internal/config"
 	s3client "github.com/openprx/fenfa/internal/s3"
@@ -59,10 +60,15 @@ type directUploadRequest struct {
 // directUploadReceipt is the receipt to record for a direct upload, or nil
 // when it was started without a request key.
 func directUploadReceipt(s store.UploadSession) (*store.UploadReceipt, error) {
-	return uploadRequest{
+	r := uploadRequest{
 		RequestKey: s.RequestKey, SourceSHA256: s.SourceSHA256, Smart: s.Smart, Version: s.Version,
-		Build: s.Build, Channel: s.Channel, MinOS: s.MinOS, Changelog: s.Changelog,
-	}.receipt(s.VariantID)
+		Channel: s.Channel, MinOS: s.MinOS, Changelog: s.Changelog,
+	}
+	// Processing uses only a positive build; anything else means none was sent.
+	if s.Build > 0 {
+		r.Build = &s.Build
+	}
+	return r.receipt(s.VariantID)
 }
 
 // directUploadClient returns the S3 client for direct uploads, or an error
@@ -286,6 +292,7 @@ func RunDirectUploads(db *gorm.DB, cfg *config.Config) {
 		processDirectUpload(db, cfg, id)
 	}
 	expireDirectUploads(db, cfg)
+	retryObjectCleanups(db, cfg)
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	for {
@@ -294,6 +301,7 @@ func RunDirectUploads(db *gorm.DB, cfg *config.Config) {
 			processDirectUpload(db, cfg, id)
 		case <-ticker.C:
 			expireDirectUploads(db, cfg)
+			retryObjectCleanups(db, cfg)
 		}
 	}
 }
@@ -319,8 +327,45 @@ func processDirectUpload(db *gorm.DB, cfg *config.Config, id string) {
 	failDirectUpload(db, s.ID, fail)
 	cleanup, stop := context.WithTimeout(context.Background(), 30*time.Second)
 	defer stop()
-	if err := cloud.Delete(cleanup, s.ObjectKey); err != nil {
-		log.Printf("[direct-upload] %s: delete uploaded object: %v", s.ID, err)
+	deleteAttemptObject(cleanup, db, cloud, s.ObjectKey)
+}
+
+// deleteAttemptObject deletes an S3 object that only an upload attempt
+// without a recorded release uses. When that fails, the key is kept and
+// retryObjectCleanups deletes it later.
+func deleteAttemptObject(ctx context.Context, db *gorm.DB, cloud *s3client.Client, key string) {
+	err := cloud.Delete(ctx, key)
+	if err == nil {
+		return
+	}
+	log.Printf("[upload] delete %s: %v; will retry", key, err)
+	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&store.ObjectCleanup{ObjectKey: key, CreatedAt: time.Now()}).Error; err != nil {
+		log.Printf("[upload] remember %s for deletion: %v", key, err)
+	}
+}
+
+// retryObjectCleanups deletes the objects deleteAttemptObject could not.
+func retryObjectCleanups(db *gorm.DB, cfg *config.Config) {
+	var keys []string
+	if err := db.Model(&store.ObjectCleanup{}).Pluck("object_key", &keys).Error; err != nil || len(keys) == 0 {
+		return
+	}
+	settings, _ := getCachedSettings(db)
+	cloud, err := directUploadClient(cfg, settings)
+	if err != nil {
+		log.Printf("[upload] %d objects wait for deletion: %v", len(keys), err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	for _, key := range keys {
+		if err := cloud.Delete(ctx, key); err != nil {
+			log.Printf("[upload] delete %s: %v; will retry", key, err)
+			continue
+		}
+		if err := db.Delete(&store.ObjectCleanup{}, "object_key = ?", key).Error; err != nil {
+			log.Printf("[upload] forget deleted %s: %v", key, err)
+		}
 	}
 }
 
@@ -387,6 +432,7 @@ func runDirectUpload(ctx context.Context, db *gorm.DB, cfg *config.Config, cloud
 		if rel == nil {
 			return fail
 		}
+		deleteAttemptObject(ctx, db, cloud, s.ObjectKey)
 		if err := db.Model(&store.UploadSession{}).Where("id = ?", s.ID).Updates(map[string]any{"status": directDone, "release_id": rel.ID}).Error; err != nil {
 			return &uploadFailure{http.StatusInternalServerError, "DB", err.Error()}
 		}

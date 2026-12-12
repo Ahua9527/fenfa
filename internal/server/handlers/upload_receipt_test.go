@@ -143,6 +143,22 @@ func TestFormUploadReceiptReplays(t *testing.T) {
 			t.Errorf("%s: %d %s, want 409", name, rr.Code, rr.Body)
 		}
 	}
+	// A retry whose file changed since is refused, not answered with the release.
+	for _, smart := range []bool{false, true} {
+		changed := postReceiptForm(t, db, cfg, smart, fields, other)
+		if changed.Code != http.StatusBadRequest || errorCode(t, changed) != "SOURCE_SHA256_MISMATCH" {
+			t.Errorf("changed file, smart=%v: %d %s, want 400", smart, changed.Code, changed.Body)
+		}
+	}
+	// No build (the package's) and build 0 (a replacement) are different requests.
+	noBuild := map[string]string{"variant_id": v.ID, "request_key": "op-b", "source_sha256": receiptSHA(receiptPackage)}
+	if rr := postReceiptForm(t, db, cfg, true, noBuild, receiptPackage); rr.Code != http.StatusCreated {
+		t.Fatalf("smart upload without build: %d %s", rr.Code, rr.Body)
+	}
+	noBuild["build"] = "0"
+	if rr := postReceiptForm(t, db, cfg, true, noBuild, receiptPackage); rr.Code != http.StatusConflict {
+		t.Fatalf("same key with build 0: %d %s, want 409", rr.Code, rr.Body)
+	}
 	// A file that does not match source_sha256 is not recorded.
 	bad := postReceiptForm(t, db, cfg, false, map[string]string{"variant_id": v.ID, "request_key": "op-2", "source_sha256": receiptSHA(other)}, receiptPackage)
 	if bad.Code != http.StatusBadRequest || errorCode(t, bad) != "SOURCE_SHA256_MISMATCH" {
@@ -237,8 +253,9 @@ func TestConcurrentFormUploadsWithOneKeyRecordOnce(t *testing.T) {
 
 // fakeS3 is enough of S3 for direct uploads: objects by key, without the bucket.
 type fakeS3 struct {
-	mu      sync.Mutex
-	objects map[string][]byte
+	mu         sync.Mutex
+	objects    map[string][]byte
+	denyDelete bool
 }
 
 func newFakeS3(t *testing.T, db *gorm.DB) *fakeS3 {
@@ -260,6 +277,10 @@ func newFakeS3(t *testing.T, db *gorm.DB) *fakeS3 {
 				w.WriteHeader(http.StatusNotFound)
 			}
 		case http.MethodDelete:
+			if f.denyDelete {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			delete(f.objects, key)
 			w.WriteHeader(http.StatusNoContent)
 		}
@@ -439,6 +460,18 @@ func TestLANPublishReceipts(t *testing.T) {
 	if id, replayed := responseRelease(t, again); again.Code != http.StatusOK || id != relID || !replayed {
 		t.Fatalf("retry: %d %s", again.Code, again.Body)
 	}
+	// Retries are answered from the receipt even when S3 is not set up now.
+	db.Model(&store.SystemSettings{}).Where("id = ?", "default").Update("storage_type", "local")
+	if rr := commit(strings.Repeat("d", 64), request); rr.Code != http.StatusOK {
+		t.Fatalf("commit retry on local storage: %d %s", rr.Code, rr.Body)
+	}
+	if rr := postReceiptJSON(t, LANPublishPrepare(db, cfg), gin.H{"variant_id": v.ID, "file_name": "app.tar.gz", "request": request}); rr.Code != http.StatusOK {
+		t.Fatalf("prepare retry on local storage: %d %s", rr.Code, rr.Body)
+	}
+	if rr := commit(strings.Repeat("d", 64), gin.H{"request_key": "op-new", "source_sha256": receiptSHA(receiptPackage)}); rr.Code != http.StatusConflict || errorCode(t, rr) != lanPublishUnavailable {
+		t.Fatalf("new release on local storage: %d %s", rr.Code, rr.Body)
+	}
+	db.Model(&store.SystemSettings{}).Where("id = ?", "default").Update("storage_type", "s3")
 	data := decodeJSON(t, again)["data"].(map[string]any)
 	if data["release"].(map[string]any)["lan_only"] != true {
 		t.Fatal("replay did not report lan_only")
@@ -529,5 +562,96 @@ func TestLANPublishFailsWhenPendingCannotBeQueued(t *testing.T) {
 	h.ServeHTTP(rr, req)
 	if rr.Code == http.StatusCreated || errorCode(t, rr) != "LAN_QUEUE_FAILED" || !strings.Contains(rr.Body.String(), "rel_cafe0001") {
 		t.Fatalf("got %d %s, want LAN_QUEUE_FAILED naming the release", rr.Code, rr.Body)
+	}
+}
+
+// A form upload and a direct upload read build the same way.
+func TestRequestFingerprintBuild(t *testing.T) {
+	seven := int64(7)
+	fp := func(r uploadRequest) string {
+		r.RequestKey, r.SourceSHA256 = "op-1", receiptSHA(receiptPackage)
+		rec, err := r.receipt("var_x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec.Fingerprint
+	}
+	direct := func(build int64) string {
+		rec, err := directUploadReceipt(store.UploadSession{VariantID: "var_x", RequestKey: "op-1", SourceSHA256: receiptSHA(receiptPackage), Build: build})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec.Fingerprint
+	}
+	if direct(0) != fp(uploadRequest{}) || direct(7) != fp(uploadRequest{Build: &seven}) {
+		t.Fatal("direct and form uploads fingerprint the same build differently")
+	}
+	zero := int64(0)
+	if fp(uploadRequest{}) == fp(uploadRequest{Build: &zero}) {
+		t.Fatal("no build and build 0 share a fingerprint")
+	}
+}
+
+// An attempt that lost to another with the same key, and whose object S3
+// would not delete then, leaves the object to be deleted later.
+func TestLosingAttemptObjectIsDeletedLater(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	withUploadWorkdir(t)
+	db := openHandlerTestDB(t)
+	cfg := config.Default()
+	v := seedVariant(t, db, "linux", "com.example.linux")
+	s3 := newFakeS3(t, db)
+	s := seedDirectUpload(t, db, s3, v, "upl_direct1", "op-1")
+	form := postReceiptForm(t, db, cfg, false, map[string]string{"variant_id": v.ID, "request_key": "op-1", "source_sha256": receiptSHA(receiptPackage)}, receiptPackage)
+	winner, _ := responseRelease(t, form)
+
+	s3.mu.Lock()
+	s3.denyDelete = true
+	s3.mu.Unlock()
+	processDirectUpload(db, cfg, s.ID)
+	var got store.UploadSession
+	db.First(&got, "id = ?", s.ID)
+	if got.Status != directDone || got.ReleaseID != winner {
+		t.Fatalf("direct upload = %s %s, want done %s", got.Status, got.ReleaseID, winner)
+	}
+
+	// The form path's losing branch: its release is not recorded, its object stays for later.
+	target, err := loadUploadTarget(db, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := plainUploadParams(target, uploadFields{})
+	if p.Receipt, err = (uploadRequest{RequestKey: "op-1", SourceSHA256: receiptSHA(receiptPackage)}).receipt(v.ID); err != nil {
+		t.Fatal(err)
+	}
+	release := newUploadRelease(p, "rel_formloser", ".tar.gz")
+	release.FileName = "app.tar.gz"
+	staged := filepath.Join(t.TempDir(), "app.tar.gz")
+	if err := os.WriteFile(staged, receiptPackage, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, fail := finishUpload(t.Context(), db, cfg, p, &release, staged, "", 0, false, "", "", nil); fail == nil || fail.Code != receiptTaken {
+		t.Fatalf("losing form attempt: %+v", fail)
+	}
+	formKey := releaseS3Key(v.ProductID, v.ID, "rel_formloser", "app.tar.gz")
+	for _, key := range []string{s.ObjectKey, formKey} {
+		if !s3.has(key) || countRows(t, db, &store.ObjectCleanup{}, "object_key = ?", key) != 1 {
+			t.Fatalf("%s: object kept=%v, want kept and queued for deletion", key, s3.has(key))
+		}
+	}
+
+	retryObjectCleanups(db, cfg) // S3 still refuses
+	if n := countRows(t, db, &store.ObjectCleanup{}, "1 = 1"); n != 2 {
+		t.Fatalf("queued deletions after failed retry = %d, want 2", n)
+	}
+	s3.mu.Lock()
+	s3.denyDelete = false
+	s3.mu.Unlock()
+	retryObjectCleanups(db, cfg)
+	if s3.has(s.ObjectKey) || s3.has(formKey) || countRows(t, db, &store.ObjectCleanup{}, "1 = 1") != 0 {
+		t.Fatal("retry did not delete the losing objects")
+	}
+	if !s3.has(releaseS3Key(v.ProductID, v.ID, winner, "app.tar.gz")) {
+		t.Fatal("the winner's object was deleted")
 	}
 }

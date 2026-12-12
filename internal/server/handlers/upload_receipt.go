@@ -36,10 +36,12 @@ type uploadRequest struct {
 	SourceSHA256 string `json:"source_sha256"`
 	Smart        bool   `json:"smart"`
 	Version      string `json:"version"`
-	Build        int64  `json:"build"`
-	Channel      string `json:"channel"`
-	MinOS        string `json:"min_os"`
-	Changelog    string `json:"changelog"`
+	// Build is nil when the client sent none, so a smart upload takes the
+	// package's build; a sent build, even 0, replaces it.
+	Build     *int64 `json:"build,omitempty"`
+	Channel   string `json:"channel"`
+	MinOS     string `json:"min_os"`
+	Changelog string `json:"changelog"`
 }
 
 var requestKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
@@ -55,11 +57,16 @@ const receiptTaken = "RECEIPT_TAKEN"
 // formUploadRequest reads the request of a form upload.
 func formUploadRequest(c *gin.Context, smart bool) uploadRequest {
 	f := formUploadFields(c)
-	build, _ := strconv.ParseInt(f.Build, 10, 64)
-	return uploadRequest{
+	r := uploadRequest{
 		RequestKey: c.PostForm("request_key"), SourceSHA256: c.PostForm("source_sha256"), Smart: smart,
-		Version: f.Version, Build: build, Channel: f.Channel, MinOS: f.MinOS, Changelog: f.Changelog,
+		Version: f.Version, Channel: f.Channel, MinOS: f.MinOS, Changelog: f.Changelog,
 	}
+	// As the upload reads it: any sent value replaces the package's build.
+	if f.Build != "" {
+		build, _ := strconv.ParseInt(f.Build, 10, 64)
+		r.Build = &build
+	}
+	return r
 }
 
 // receipt returns the receipt to record for the request, or nil when it has

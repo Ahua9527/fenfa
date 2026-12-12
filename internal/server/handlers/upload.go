@@ -281,9 +281,6 @@ func releaseS3Key(productID, variantID, releaseID, filename string) string {
 }
 
 func doUpload(c *gin.Context, db *gorm.DB, cfg *config.Config, file *multipart.FileHeader, p uploadParams) {
-	if answerReplay(c, db, cfg, p) {
-		return
-	}
 	ext := detectFileExt(file.Filename)
 	release := newUploadRelease(p, "rel_"+randHexN(8), ext)
 	appDir := filepath.Join("uploads", p.ProductID, p.VariantID, release.ID)
@@ -319,6 +316,10 @@ func doUpload(c *gin.Context, db *gorm.DB, cfg *config.Config, file *multipart.F
 		}
 		if sum != p.Receipt.SourceSHA256 {
 			errJSON(c, http.StatusBadRequest, "SOURCE_SHA256_MISMATCH", "the uploaded file does not match source_sha256")
+			return
+		}
+		// Only once the bytes match may a retry get the recorded release.
+		if answerReplay(c, db, cfg, p) {
 			return
 		}
 	}
@@ -390,7 +391,7 @@ func finishUpload(ctx context.Context, db *gorm.DB, cfg *config.Config, p upload
 	if err := recordRelease(db, p, release, profile, iconData, ip, ua, onCommit); err != nil {
 		// The key belongs to this attempt's release ID alone.
 		if uploadedS3 != nil {
-			_ = uploadedS3.Delete(ctx, uploadedS3Key)
+			deleteAttemptObject(ctx, db, uploadedS3, uploadedS3Key)
 		}
 		if errors.Is(err, errReceiptTaken) {
 			return false, &uploadFailure{http.StatusConflict, receiptTaken, err.Error()}

@@ -54,6 +54,13 @@ type UploadReceipt struct {
 	CreatedAt    time.Time
 }
 
+// ObjectCleanup is an S3 object left by an upload whose release was not
+// recorded, when deleting it failed. It is deleted again later.
+type ObjectCleanup struct {
+	ObjectKey string `gorm:"primaryKey;size:512"`
+	CreatedAt time.Time
+}
+
 // UploadSession tracks a package a client sends straight to S3. The server
 // processes it after the client reports the upload complete.
 type UploadSession struct {

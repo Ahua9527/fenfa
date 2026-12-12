@@ -85,7 +85,7 @@ func lanPublishReceipt(c *gin.Context, req *uploadRequest, variantID string) (*s
 }
 
 // lanPublishTarget loads the variant of a LAN publish and checks that the
-// caller may upload to it and that its releases can be stored in private S3.
+// caller may upload to it.
 func lanPublishTarget(c *gin.Context, db *gorm.DB, variantID, fileName string) (uploadTarget, bool) {
 	target, err := loadUploadTarget(db, strings.TrimSpace(variantID))
 	if err == nil && !middleware.PrincipalFrom(c).CanAccessProduct(target.Product.ID) {
@@ -99,14 +99,20 @@ func lanPublishTarget(c *gin.Context, db *gorm.DB, variantID, fileName string) (
 		errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "file extension mismatch")
 		return target, false
 	}
+	return target, true
+}
+
+// lanPublishStorage checks that new releases can be stored in private S3.
+// A retry answered from its receipt needs no storage, so it is checked after.
+func lanPublishStorage(c *gin.Context, db *gorm.DB) bool {
 	if settings, _ := getCachedSettings(db); settings.StorageType != "s3" {
 		errJSON(c, http.StatusConflict, lanPublishUnavailable, "LAN publishing needs S3 storage")
-		return target, false
+		return false
 	} else if _, err := privateS3Client(settings); err != nil {
 		errJSON(c, http.StatusConflict, lanPublishUnavailable, err.Error())
-		return target, false
+		return false
 	}
-	return target, true
+	return true
 }
 
 // LANPublishPrepare returns the variant and the decrypted signing materials.
@@ -130,7 +136,7 @@ func LANPublishPrepare(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			return
 		}
 		p := plainUploadParams(target, uploadFields{})
-		if p.Receipt, ok = lanPublishReceipt(c, req.Request, target.Variant.ID); !ok || answerReplay(c, db, cfg, p) {
+		if p.Receipt, ok = lanPublishReceipt(c, req.Request, target.Variant.ID); !ok || answerReplay(c, db, cfg, p) || !lanPublishStorage(c, db) {
 			return
 		}
 		platform := target.Variant.Platform
@@ -176,7 +182,7 @@ func LANPublishProfile(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			return
 		}
 		target, ok := lanPublishTarget(c, db, req.VariantID, ".ipa")
-		if !ok {
+		if !ok || !lanPublishStorage(c, db) {
 			return
 		}
 		src, err := findSigningSource(db, cfg.Server.SigningDir, target.Variant.ID, "ios")
@@ -213,7 +219,7 @@ func LANPublishCommit(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 		p := plainUploadParams(target, uploadFields{Version: in.Version, Channel: in.Channel, MinOS: in.MinOS, Changelog: in.Changelog})
 		p.Build, p.Identifier = in.Build, coalesceFirstNonEmpty(in.Identifier, p.Identifier)
 		p.BackfillIdentifier = target.Variant.Identifier == "" && p.Identifier != ""
-		if p.Receipt, ok = lanPublishReceipt(c, in.Request, target.Variant.ID); !ok {
+		if p.Receipt, ok = lanPublishReceipt(c, in.Request, target.Variant.ID); !ok || answerReplay(c, db, cfg, p) || !lanPublishStorage(c, db) {
 			return
 		}
 		release := newUploadRelease(p, "rel_"+randHexN(8), ext)

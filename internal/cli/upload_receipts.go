@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,12 +27,26 @@ import (
 
 var requestKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 
-// validRequestKey checks an --idempotency-key as the server does.
-func validRequestKey(key string) error {
-	if key != "" && !requestKeyPattern.MatchString(key) {
-		return &UsageError{Code: "INVALID_IDEMPOTENCY_KEY", Message: "--idempotency-key must be 1-128 letters, digits or ._:-"}
+// publishKeySuffixLen is the length of what publishKey appends.
+const publishKeySuffixLen = 13
+
+// validRequestKey checks an --idempotency-key as the server does; one given
+// empty, as an unset CI variable gives it, is refused too. maxLen leaves room
+// for what publishKey appends.
+func validRequestKey(f optionalStringFlag, maxLen int) error {
+	if f.set && (!requestKeyPattern.MatchString(f.value) || len(f.value) > maxLen) {
+		return &UsageError{Code: "INVALID_IDEMPOTENCY_KEY", Message: fmt.Sprintf("--idempotency-key must be 1-%d letters, digits or ._:-", maxLen)}
 	}
 	return nil
+}
+
+// publishKey is the request key of one artifact of a batch published with
+// --idempotency-key key: several artifacts may go to one variant, and the
+// server keeps one release per variant and key. It follows the file name, so
+// a rerun gets the same key and another package under that name a 409.
+func publishKey(key, filePath string) string {
+	sum := sha256.Sum256([]byte(filepath.Base(filePath)))
+	return key + ":" + hex.EncodeToString(sum[:])[:publishKeySuffixLen-1]
 }
 
 // pendingUpload is the saved request key of an upload that is not confirmed
@@ -58,28 +73,61 @@ func (p *pendingUpload) done() error {
 	return nil
 }
 
-// receiptUploads tells whether the server keeps upload receipts. A server
-// that does not cannot take --idempotency-key.
-func receiptUploads(ctx context.Context, c *client.Client, explicitKey string) (bool, error) {
-	cfg, err := c.UploadConfig(ctx)
-	if err != nil {
-		return false, err
-	}
-	if explicitKey != "" && !cfg.UploadReceipts {
-		return false, &UsageError{Code: "IDEMPOTENCY_UNSUPPORTED", Message: "this server does not keep upload receipts, so --idempotency-key cannot keep a retry from recording a second release; upgrade the server or drop the flag"}
-	}
-	return cfg.UploadReceipts, nil
+// uploadKeys gives the uploads of one command their request keys.
+type uploadKeys struct {
+	c        *client.Client
+	receipts bool // the server keeps upload receipts
+	server   string
+	dir      string // where request keys are saved
 }
 
-// prepareUpload gives req a request key: explicitKey if set, else the one
-// saved for this upload by an earlier run, else a new one, saved now under
-// stateDir. When a saved key was already used, it asks the server first and
-// returns the release it recorded, in which case nothing is to be uploaded.
-// An explicit key is not looked up, since it may have been used for another
-// package: the upload is sent, and the server replays the release recorded
-// for the same request or refuses a different one (409).
-// It returns the pending upload to confirm with done once the upload succeeds.
-func prepareUpload(ctx context.Context, c *client.Client, server, stateDir, explicitKey string, req *client.UploadRequest) (*client.UploadResult, *pendingUpload, error) {
+// newUploadKeys asks the server whether it keeps upload receipts. A server
+// that does not cannot take --idempotency-key.
+func newUploadKeys(ctx context.Context, c *client.Client, conf *client.ResolvedConfig, explicit optionalStringFlag) (*uploadKeys, error) {
+	cfg, err := c.UploadConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if explicit.set && !cfg.UploadReceipts {
+		return nil, &UsageError{Code: "IDEMPOTENCY_UNSUPPORTED", Message: "this server does not keep upload receipts, so --idempotency-key cannot keep a retry from recording a second release; upgrade the server or drop the flag"}
+	}
+	return &uploadKeys{c: c, receipts: cfg.UploadReceipts, server: conf.Server, dir: filepath.Join(filepath.Dir(conf.ConfigPath), "pending-uploads")}, nil
+}
+
+// pendingPath is where the request key of req is saved. It names the same
+// upload: same server, variant, package, file name and release fields.
+func (k *uploadKeys) pendingPath(req *client.UploadRequest, sum string) string {
+	id, _ := json.Marshal([]any{k.server, req.VariantID, sum, filepath.Base(req.FilePath), req.Smart, req.Version, req.Build, req.Channel, req.MinOS, req.Changelog})
+	idSum := sha256.Sum256(id)
+	return filepath.Join(k.dir, hex.EncodeToString(idSum[:16])+".json")
+}
+
+// prepare gives req a request key: explicitKey if set, else the one saved
+// for this upload by an earlier run, else a new one, saved now. When a saved
+// key was already used, it asks the server first and returns the release it
+// recorded, in which case nothing is to be uploaded. An explicit key is not
+// looked up, since it may have been used for another package: the upload is
+// sent, and the server replays the release recorded for the same request or
+// refuses a different one (409). It returns the pending upload to confirm
+// with done once the upload succeeds.
+//
+// Without receipts req gets no key, but an upload whose key an earlier run
+// saved is refused: that run may have recorded it, and nothing can tell.
+func (k *uploadKeys) prepare(ctx context.Context, req *client.UploadRequest, explicitKey string) (*client.UploadResult, *pendingUpload, error) {
+	if !k.receipts {
+		if entries, _ := os.ReadDir(k.dir); len(entries) == 0 {
+			return nil, nil, nil
+		}
+		sum, err := fileSHA256(req.FilePath)
+		if err != nil {
+			return nil, nil, err
+		}
+		if path := k.pendingPath(req, sum); fileExists(path) {
+			return nil, nil, &client.APIError{StatusCode: http.StatusConflict, Code: "UNCONFIRMED_UPLOAD", Message: fmt.Sprintf(
+				"an earlier run of this upload ended with an unknown result and its request key is saved in %s, but this server no longer keeps upload receipts, so it cannot tell whether that run recorded a release. Check `fenfa release list <product>`; only if the release is not there, delete that file and run the command again", path)}
+		}
+		return nil, nil, nil
+	}
 	sum, err := fileSHA256(req.FilePath)
 	if err != nil {
 		return nil, nil, err
@@ -90,10 +138,7 @@ func prepareUpload(ctx context.Context, c *client.Client, server, stateDir, expl
 		return nil, &pendingUpload{Key: explicitKey}, nil
 	}
 
-	// The same upload: same server, variant, package, file name and release fields.
-	id, _ := json.Marshal([]any{server, req.VariantID, sum, filepath.Base(req.FilePath), req.Smart, req.Version, req.Build, req.Channel, req.MinOS, req.Changelog})
-	idSum := sha256.Sum256(id)
-	p := &pendingUpload{path: filepath.Join(stateDir, "pending-uploads", hex.EncodeToString(idSum[:16])+".json")}
+	p := &pendingUpload{path: k.pendingPath(req, sum)}
 	raw, err := os.ReadFile(p.path)
 	switch {
 	case err == nil:
@@ -101,7 +146,7 @@ func prepareUpload(ctx context.Context, c *client.Client, server, stateDir, expl
 			return nil, nil, fmt.Errorf("read saved upload request key %s: unreadable; delete the file only if no earlier run of this upload may have recorded a release", p.path)
 		}
 		req.RequestKey = p.Key
-		res, err := recordedUpload(ctx, c, req)
+		res, err := recordedUpload(ctx, k.c, req)
 		if isAPIStatus(err, 410, nil) {
 			// That release was deleted: this upload is over, and running it again records a new one.
 			if dErr := p.done(); dErr != nil {
@@ -116,7 +161,7 @@ func prepareUpload(ctx context.Context, c *client.Client, server, stateDir, expl
 	if _, err := rand.Read(b); err != nil {
 		return nil, nil, err
 	}
-	p.Key, p.Server, p.VariantID, p.FileName, p.StartedAt = "cli-"+hex.EncodeToString(b), server, req.VariantID, filepath.Base(req.FilePath), time.Now().UTC()
+	p.Key, p.Server, p.VariantID, p.FileName, p.StartedAt = "cli-"+hex.EncodeToString(b), k.server, req.VariantID, filepath.Base(req.FilePath), time.Now().UTC()
 	if err := savePendingUpload(p); err != nil {
 		return nil, nil, err
 	}
@@ -155,6 +200,11 @@ func savePendingUpload(p *pendingUpload) error {
 		return fmt.Errorf("save upload request key: %w", err)
 	}
 	return nil
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 func fileSHA256(path string) (string, error) {

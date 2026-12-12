@@ -444,3 +444,105 @@ func TestPublishKeepsKeysUntilBatchConfirmed(t *testing.T) {
 		t.Fatalf("releases=%d pending=%d", h.count(&store.Release{}, "1 = 1"), h.pendingKeys())
 	}
 }
+
+// A server that stopped keeping receipts cannot tell whether an unconfirmed
+// upload was recorded, so the CLI does not send it again without a key.
+func TestUnconfirmedUploadIsNotResentWithoutReceipts(t *testing.T) {
+	h := newReceiptHarness(t, true)
+	h.vpsFail = func(string) string { return "drop" }
+	pkg := h.writePackage("Orbit-1.0.0-arm64.dmg", "package")
+	if code, _, stderr := h.upload(pkg); code == client.ExitOK {
+		t.Fatalf("lost reply should fail: %s", stderr)
+	}
+	h.vpsFail, h.receipts = nil, false
+	code, _, stderr := h.upload(pkg)
+	if code == client.ExitOK || !strings.Contains(stderr, "UNCONFIRMED_UPLOAD") || len(h.postsSoFar()) != 1 || h.pendingKeys() != 1 {
+		t.Fatalf("rerun on a server without receipts: code=%d posts=%d stderr=%s", code, len(h.postsSoFar()), stderr)
+	}
+	if code, _, stderr := h.upload(h.writePackage("Orbit-1.0.1-arm64.dmg", "other")); code != client.ExitOK {
+		t.Fatalf("another package should upload as before: %s", stderr)
+	}
+	if posts := h.postsSoFar(); len(posts) != 2 || posts[1].key != "" {
+		t.Fatalf("posts: %+v", posts)
+	}
+}
+
+// --idempotency-key gives each artifact of a batch its own key, so two
+// packages for one variant each record a release, and a rerun replays both.
+func TestPublishWithIdempotencyKeyToOneVariant(t *testing.T) {
+	h := newReceiptHarness(t, true)
+	a := h.writePackage("Orbit-1.0.0-arm64.dmg", "first")
+	b := h.writePackage("Orbit-1.0.1-arm64.dmg", "second")
+	publish := func(key string) (int, map[string]any, string) {
+		code, env, _, stderr := runCLI(t, "", "release", "publish", "--product", "orbit", "--create-missing", "--json", "--idempotency-key", key, a, b)
+		return code, env, stderr
+	}
+	if code, _, stderr := publish(strings.Repeat("k", 120)); code != client.ExitUsage || !strings.Contains(stderr, "INVALID_IDEMPOTENCY_KEY") {
+		t.Fatalf("a key too long to extend: code=%d stderr=%s", code, stderr)
+	}
+	for run := range 2 {
+		code, env, stderr := publish("ci-7")
+		if code != client.ExitOK {
+			t.Fatalf("run %d: code=%d stderr=%s", run, code, stderr)
+		}
+		for _, r := range env["data"].(map[string]any)["results"].([]any) {
+			if r := r.(map[string]any); r["success"] != true || (r["replayed"] == true) != (run == 1) {
+				t.Fatalf("run %d result %v", run, r)
+			}
+		}
+	}
+	if h.count(&store.Release{}, "1 = 1") != 2 {
+		t.Fatalf("releases = %d, want 2", h.count(&store.Release{}, "1 = 1"))
+	}
+	keys := map[string]bool{}
+	for _, p := range h.postsSoFar() {
+		if !strings.HasPrefix(p.key, "ci-7:") {
+			t.Fatalf("key %q does not extend ci-7", p.key)
+		}
+		keys[p.key] = true
+	}
+	if len(keys) != 2 {
+		t.Fatalf("want one key per artifact, got %v", keys)
+	}
+}
+
+// An --idempotency-key given empty, as an unset CI variable gives it, is refused.
+func TestEmptyIdempotencyKeyIsRefused(t *testing.T) {
+	h := newReceiptHarness(t, true)
+	pkg := h.writePackage("Orbit-1.0.0-arm64.dmg", "package")
+	for _, args := range [][]string{
+		{"release", "upload", pkg, "--product", "orbit", "--create-missing", "--json", "--idempotency-key="},
+		{"release", "publish", "--product", "orbit", "--create-missing", "--json", "--idempotency-key", "", pkg},
+	} {
+		if code, _, _, stderr := runCLI(t, "", args...); code != client.ExitUsage || !strings.Contains(stderr, "INVALID_IDEMPOTENCY_KEY") {
+			t.Fatalf("%v: code=%d stderr=%s", args, code, stderr)
+		}
+	}
+	if len(h.postsSoFar()) != 0 {
+		t.Fatal("nothing should be uploaded")
+	}
+}
+
+// An artifact listed twice in one batch gets one key, so one release.
+func TestPublishSameArtifactTwiceRecordsOneRelease(t *testing.T) {
+	h := newReceiptHarness(t, true)
+	dir := filepath.Join(h.workDir, "dist")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pkg := filepath.Join(dir, "Orbit-1.0.0-arm64.dmg")
+	if err := os.WriteFile(pkg, []byte("package"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, env, _, stderr := runCLI(t, "", "release", "publish", "--product", "orbit", "--create-missing", "--json", "--dir", dir, pkg)
+	if code != client.ExitOK {
+		t.Fatalf("publish: code=%d stderr=%s", code, stderr)
+	}
+	results := env["data"].(map[string]any)["results"].([]any)
+	if len(results) != 2 || results[0].(map[string]any)["release_id"] != results[1].(map[string]any)["release_id"] {
+		t.Fatalf("both entries should report one release: %v", results)
+	}
+	if h.count(&store.Release{}, "1 = 1") != 1 || h.count(&store.Event{}, "type = ?", "upload") != 1 || h.pendingKeys() != 0 {
+		t.Fatal("want one release, one upload event and no saved key")
+	}
+}

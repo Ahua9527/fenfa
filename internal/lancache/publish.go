@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/openprx/fenfa/internal/client"
@@ -62,18 +63,26 @@ func ListPending(dir string) ([]Pending, error) {
 	}
 	out := make([]Pending, 0, len(paths))
 	for _, path := range paths {
-		var p Pending
-		data, err := os.ReadFile(path)
-		if err == nil {
-			err = json.Unmarshal(data, &p)
-		}
-		if err != nil || !ValidDigest(p.SHA256) {
+		p, err := readPending(path)
+		if err != nil {
 			log.Printf("[lan-cache] skip unreadable upload record %s", filepath.Base(path))
 			continue
 		}
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+func readPending(path string) (Pending, error) {
+	var p Pending
+	data, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(data, &p)
+	}
+	if err == nil && !ValidDigest(p.SHA256) {
+		err = errors.New("invalid digest")
+	}
+	return p, err
 }
 
 // OriginError is an error response from the Fenfa server.
@@ -135,6 +144,10 @@ func PostJSON(ctx context.Context, hc *http.Client, origin string, key []byte, t
 	return json.Unmarshal(env.Data, out)
 }
 
+// PendingMu is held while a pending release uploads to S3, and while
+// re-signing replaces the file of one, so the two do not overlap.
+var PendingMu sync.Mutex
+
 // RunUploads uploads pending releases to S3 one at a time, on wake and every
 // minute, until each succeeds or the server no longer needs it.
 func RunUploads(ctx context.Context, dir, origin string, key []byte, wake <-chan struct{}) {
@@ -146,7 +159,10 @@ func RunUploads(ctx context.Context, dir, origin string, key []byte, wake <-chan
 			log.Printf("[lan-cache] list uploads: %v", err)
 		}
 		for _, p := range pending {
-			if err := uploadPending(ctx, hc, parts, dir, origin, key, p); err != nil {
+			PendingMu.Lock()
+			err := uploadPending(ctx, hc, parts, dir, origin, key, p)
+			PendingMu.Unlock()
+			if err != nil {
 				log.Printf("[lan-cache] upload %s to S3: %v", p.ReleaseID, err)
 			}
 		}
@@ -160,6 +176,17 @@ func RunUploads(ctx context.Context, dir, origin string, key []byte, wake <-chan
 }
 
 func uploadPending(ctx context.Context, hc *http.Client, parts *client.Client, dir, origin string, key []byte, p Pending) error {
+	// Read the record again: re-signing may have replaced the file since it was listed.
+	path, err := pendingPath(dir, p.ReleaseID)
+	if err == nil {
+		p, err = readPending(path)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	var start struct {
 		Key      string `json:"key"`
 		UploadID string `json:"upload_id"`
@@ -168,7 +195,7 @@ func uploadPending(ctx context.Context, hc *http.Client, parts *client.Client, d
 			URL string `json:"url"`
 		} `json:"parts"`
 	}
-	err := PostJSON(ctx, hc, origin, key, "", "/internal/lan-cache/uploads/start", map[string]string{"release_id": p.ReleaseID}, &start)
+	err = PostJSON(ctx, hc, origin, key, "", "/internal/lan-cache/uploads/start", map[string]string{"release_id": p.ReleaseID}, &start)
 	if gone(err) {
 		return RemovePending(dir, p.ReleaseID)
 	}

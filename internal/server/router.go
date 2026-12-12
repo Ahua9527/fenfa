@@ -91,6 +91,10 @@ func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 		cache.POST("/uploads/start", handlers.LANCacheUploadStart(db))
 		cache.POST("/uploads/complete", handlers.LANCacheUploadComplete(db))
 		cache.POST("/uploads/abort", handlers.LANCacheUploadAbort(db))
+		cache.POST("/resign/claim", handlers.LANResignClaim(db, cfg))
+		cache.POST("/resign/profile", handlers.LANResignProfile(db, cfg))
+		cache.POST("/resign/start", handlers.LANResignStart(db))
+		cache.POST("/resign/finish", handlers.LANResignFinish(db, cfg))
 	}
 	g.POST("/events", handlers.PostEvent(db))
 	g.GET("/udid/profile.mobileconfig", handlers.UDIDProfile(db, cfg))

@@ -46,7 +46,7 @@ fenfa token delete tok_xxx --yes                               # 立即吊销
 
 管理员和持有该产品的个人 Token 都可以在产品页的「更新通知」里为每个产品配置一个 Webhook：钉钉自定义机器人（卡片消息，底部每个平台一个下载按钮，可选「加签」密钥；用「自定义关键词」时关键词设为 `新版本`），或通用 JSON 地址。同一产品的上传会合并：最后一个新版本上传 2 分钟内没有新包，就发出一条消息，列出各平台的版本、下载或安装链接和更新内容。未公开的产品或已下架的平台不会通知。JSON 地址收到 `{"event":"release.published","product":{id,slug,name,url},"releases":[{id,variant_id,platform,arch,version,build,channel,changelog,size_bytes,sha256,created_at,page_url,download_url}]}`；设置密钥后带 `X-Fenfa-Signature: sha256=<HMAC-SHA256(密钥, 请求体) 的十六进制>`。地址和密钥不会经 API 返回。
 
-测试者登记了一台还没登记到 Apple 的 iOS 设备时，产品的 Webhook 会收到一次提醒：钉钉卡片标题为「<产品名> 有新设备待登记」（用「自定义关键词」时需再加关键词 `新设备`），JSON 地址收到 `{"event":"device.pending","product":{...},"releases":[],"device":{id,name,model,os_version,admin_url}}`。管理员把设备登记到 Apple 后，Fenfa 会在后台重签每个开了服务端签名的 iOS 平台的最新版本（仅限描述文件里还没有这些设备的），测试者无需等新包即可安装；结果在「分发记录」里显示为「重签」或「重签失败」。存放在 S3 的安装包需要启用 `server.private_s3` 才能重签。服务端签名只在已存的 Ad Hoc 描述文件包含 Apple 账号里全部已启用设备时才复用它；新建描述文件后，会删除 Fenfa 之前为同一 Bundle ID 建的旧 Ad Hoc 描述文件。
+测试者登记了一台还没登记到 Apple 的 iOS 设备时，产品的 Webhook 会收到一次提醒：钉钉卡片标题为「<产品名> 有新设备待登记」（用「自定义关键词」时需再加关键词 `新设备`），JSON 地址收到 `{"event":"device.pending","product":{...},"releases":[],"device":{id,name,model,os_version,admin_url}}`。管理员把设备登记到 Apple 后，Fenfa 会在后台重签每个开了服务端签名的 iOS 平台的最新版本（仅限描述文件里还没有这些设备的），测试者无需等新包即可安装；结果在「分发记录」里显示为「重签」或「重签失败」。存放在 S3 的安装包需要启用 `server.private_s3` 才能重签；配置了办公室缓存时，这些版本先交给缓存重签，见[新设备的 iOS 重签](docs/shared-lan-cache.zh-CN.md#新设备的-ios-重签)。服务端签名只在已存的 Ad Hoc 描述文件包含 Apple 账号里全部已启用设备时才复用它；新建描述文件后，会删除 Fenfa 之前为同一 Bundle ID 建的旧 Ad Hoc 描述文件。
 
 ### macOS 公证
 

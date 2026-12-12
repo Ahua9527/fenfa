@@ -40,6 +40,7 @@ func runCache(args []string) error {
 	wake := make(chan struct{}, 1)
 	go lancache.RunSync(ctx, *dir, *origin, key, *keep)
 	go lancache.RunUploads(ctx, *dir, *origin, key, wake)
+	go handlers.RunLANResigns(ctx, *dir, *origin, key)
 	gin.SetMode(gin.ReleaseMode)
 	handler := handlers.LANPublishHandler(*dir, *origin, key, wake, lancache.Handler(*dir, *origin, key))
 	server := &http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 5 * time.Second}

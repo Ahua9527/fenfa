@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -68,7 +69,8 @@ func listsUDIDs(provisioned string, udids []string) bool {
 
 // resignForNewDevices re-signs, in the background, the releases
 // releasesMissingDevices finds for devices just registered with Apple, so
-// their testers can install without a new upload. It returns how many
+// their testers can install without a new upload. Builds in S3 go to the
+// office cache when there is one (see queueLANResign). It returns how many
 // releases it queued; each result is recorded as a resign or resign_failed event.
 func resignForNewDevices(db *gorm.DB, cfg *config.Config, udids []string) int {
 	if len(udids) == 0 {
@@ -82,6 +84,18 @@ func resignForNewDevices(db *gorm.DB, cfg *config.Config, udids []string) int {
 	if len(rels) == 0 {
 		return 0
 	}
+	// Builds in S3 go to the office cache when there is one; the rest are re-signed here.
+	toCache := func(r store.Release) bool {
+		return cfg.Server.LANCache.Origin != "" && strings.HasPrefix(r.StoragePath, "s3://")
+	}
+	for _, rel := range rels {
+		if toCache(rel) {
+			queueLANResign(db, cfg, rel)
+		}
+	}
+	if !slices.ContainsFunc(rels, func(r store.Release) bool { return !toCache(r) }) {
+		return len(rels)
+	}
 	go func() {
 		iosResignMu.Lock()
 		defer iosResignMu.Unlock()
@@ -92,15 +106,23 @@ func resignForNewDevices(db *gorm.DB, cfg *config.Config, udids []string) int {
 			return
 		}
 		for _, rel := range rels {
-			ev := store.Event{Type: "resign", VariantID: rel.VariantID, ReleaseID: rel.ID}
-			if err := resignIOSRelease(context.Background(), db, cfg, rel); err != nil {
-				log.Printf("[resign] release %s: %v", rel.ID, err)
-				ev.Type, ev.Extra = "resign_failed", err.Error()
+			if !toCache(rel) {
+				recordResign(db, rel, resignIOSRelease(context.Background(), db, cfg, rel))
 			}
-			_ = db.Create(&ev).Error
 		}
 	}()
 	return len(rels)
+}
+
+// recordResign records the result of re-signing rel as a resign or
+// resign_failed event.
+func recordResign(db *gorm.DB, rel store.Release, err error) {
+	ev := store.Event{Type: "resign", VariantID: rel.VariantID, ReleaseID: rel.ID}
+	if err != nil {
+		log.Printf("[resign] release %s: %v", rel.ID, err)
+		ev.Type, ev.Extra = "resign_failed", err.Error()
+	}
+	_ = db.Create(&ev).Error
 }
 
 // resignIOSRelease signs a copy of the stored IPA with the variant's policy,

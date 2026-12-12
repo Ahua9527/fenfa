@@ -246,12 +246,22 @@ func LANPublishCommit(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 	}
 }
 
+// fileChanged answers a cache uploading a file the release no longer has,
+// as re-signing replaced it. The cache drops its record and queues the
+// release's current file.
+func fileChanged(c *gin.Context) {
+	errJSON(c, http.StatusGone, "FILE_CHANGED", "the release has another file now")
+}
+
 // LANCacheUploadStart starts the S3 upload of a LAN-only release and returns
-// one presigned URL per part. 410 means there is nothing left to upload.
+// one presigned URL per part. 410 means there is nothing left to upload, or,
+// when the cache names the file it uploads (sha256), that the release has
+// another file now. Older caches name none.
 func LANCacheUploadStart(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req struct {
 			ReleaseID string `json:"release_id"`
+			SHA256    string `json:"sha256"`
 		}
 		if c.ShouldBindJSON(&req) != nil {
 			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "release_id is required")
@@ -265,6 +275,10 @@ func LANCacheUploadStart(db *gorm.DB) gin.HandlerFunc {
 		}
 		if err != nil {
 			errJSON(c, http.StatusInternalServerError, "DB", err.Error())
+			return
+		}
+		if req.SHA256 != "" && req.SHA256 != rel.SHA256 {
+			fileChanged(c)
 			return
 		}
 		settings, _ := getCachedSettings(db)
@@ -314,11 +328,14 @@ func LANCacheUploadAbort(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
-// LANCacheUploadComplete joins the uploaded parts and makes the release public.
+// LANCacheUploadComplete joins the uploaded parts and makes the release
+// public, only while it still has the file the cache uploaded (sha256, when
+// the cache names it).
 func LANCacheUploadComplete(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req struct {
 			ReleaseID string   `json:"release_id"`
+			SHA256    string   `json:"sha256"`
 			Key       string   `json:"key"`
 			UploadID  string   `json:"upload_id"`
 			ETags     []string `json:"etags"`
@@ -351,6 +368,11 @@ func LANCacheUploadComplete(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		key := strings.TrimPrefix(rel.StoragePath, "s3://")
+		if req.SHA256 != "" && req.SHA256 != rel.SHA256 {
+			_ = cloud.AbortMultipartUpload(ctx, req.Key, req.UploadID)
+			fileChanged(c)
+			return
+		}
 		if err := cloud.CompleteMultipartUpload(ctx, key, req.UploadID, req.ETags); err != nil {
 			errJSON(c, http.StatusBadGateway, "S3", err.Error())
 			return
@@ -360,9 +382,22 @@ func LANCacheUploadComplete(db *gorm.DB) gin.HandlerFunc {
 			errJSON(c, http.StatusUnprocessableEntity, "SIZE_MISMATCH", "the uploaded file does not match the release size")
 			return
 		}
-		res := db.Model(&store.Release{}).Where("id = ? AND lan_only", rel.ID).Update("lan_only", false)
+		q := db.Model(&store.Release{}).Where("id = ? AND lan_only", rel.ID)
+		if req.SHA256 != "" {
+			// Re-signing may have replaced the file since it was checked above.
+			q = q.Where("sha256 = ?", req.SHA256)
+		}
+		res := q.Update("lan_only", false)
 		if res.Error != nil {
 			errJSON(c, http.StatusInternalServerError, "DB", res.Error.Error())
+			return
+		}
+		if res.RowsAffected == 0 && db.Where("id = ? AND lan_only", rel.ID).First(&store.Release{}).Error == nil {
+			// Still LAN-only with another file: the object holds the old one.
+			if err := cloud.Delete(ctx, key); err != nil {
+				log.Printf("[lan-cache] delete superseded object of %s: %v", rel.ID, err)
+			}
+			fileChanged(c)
 			return
 		}
 		if res.RowsAffected == 0 && errors.Is(db.Select("id").Where("id = ?", rel.ID).First(&store.Release{}).Error, gorm.ErrRecordNotFound) {

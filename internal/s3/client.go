@@ -10,6 +10,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 type Client struct {
@@ -65,6 +66,60 @@ func (c *Client) Upload(ctx context.Context, key string, body io.Reader, content
 		return fmt.Errorf("s3 upload %s: %w", key, err)
 	}
 	return nil
+}
+
+// CreateMultipartUpload starts a multipart upload and returns its upload ID.
+func (c *Client) CreateMultipartUpload(ctx context.Context, key, contentType string) (string, error) {
+	out, err := c.client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
+		Bucket: aws.String(c.bucket), Key: aws.String(key), ContentType: aws.String(contentType),
+	})
+	if err != nil {
+		return "", fmt.Errorf("s3 create multipart upload %s: %w", key, err)
+	}
+	return aws.ToString(out.UploadId), nil
+}
+
+// PresignUploadPart returns a URL a client can PUT one part to.
+func (c *Client) PresignUploadPart(ctx context.Context, key, uploadID string, part int32, ttl time.Duration) (string, error) {
+	result, err := s3.NewPresignClient(c.client).PresignUploadPart(ctx, &s3.UploadPartInput{
+		Bucket: aws.String(c.bucket), Key: aws.String(key), UploadId: aws.String(uploadID), PartNumber: aws.Int32(part),
+	}, func(o *s3.PresignOptions) { o.Expires = ttl })
+	if err != nil {
+		return "", err
+	}
+	return result.URL, nil
+}
+
+// CompleteMultipartUpload joins the parts, given as ETags in part order.
+func (c *Client) CompleteMultipartUpload(ctx context.Context, key, uploadID string, etags []string) error {
+	parts := make([]types.CompletedPart, len(etags))
+	for i, etag := range etags {
+		parts[i] = types.CompletedPart{ETag: aws.String(etag), PartNumber: aws.Int32(int32(i + 1))}
+	}
+	_, err := c.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+		Bucket: aws.String(c.bucket), Key: aws.String(key), UploadId: aws.String(uploadID),
+		MultipartUpload: &types.CompletedMultipartUpload{Parts: parts},
+	})
+	if err != nil {
+		return fmt.Errorf("s3 complete multipart upload %s: %w", key, err)
+	}
+	return nil
+}
+
+func (c *Client) AbortMultipartUpload(ctx context.Context, key, uploadID string) error {
+	_, err := c.client.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
+		Bucket: aws.String(c.bucket), Key: aws.String(key), UploadId: aws.String(uploadID),
+	})
+	return err
+}
+
+// Size returns the stored size of an object.
+func (c *Client) Size(ctx context.Context, key string) (int64, error) {
+	out, err := c.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(c.bucket), Key: aws.String(key)})
+	if err != nil {
+		return 0, fmt.Errorf("s3 head %s: %w", key, err)
+	}
+	return aws.ToInt64(out.ContentLength), nil
 }
 
 func (c *Client) Delete(ctx context.Context, key string) error {

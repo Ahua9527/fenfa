@@ -66,6 +66,10 @@ Apps can ask for their newest release without a token: `GET /api/products/<id or
 
 Under "编辑产品", set "每个平台保留最近 N 个版本" (`retain_releases`, 0 keeps all). After each upload, older releases of that platform variant beyond N are deleted with their installation packages; the new release is always kept. The product page shows the storage used and the release count.
 
+### Direct uploads to S3
+
+With S3 storage, `fenfa release upload` and `fenfa release publish` send the package in parts straight to the bucket instead of through the Fenfa server. The server then downloads it once to parse, sign, and check it, and writes it back to S3 only when signing or stapling changed the file. Packages are processed one at a time in the background; the CLI waits and prints the result once processing ends, and a server restart resumes the work. The machine running the CLI must reach the S3 API endpoint directly. Uploads not completed within 24 hours expire. With Local storage or an older server, the CLI falls back to uploading through the server; the admin web page still uploads through the server.
+
 ### Backup and restore
 
 Under 系统设置 → "定时备份", enable scheduled backups, the interval (1–168 hours, default 24), and how many copies to keep (default 7); "立即备份" runs one now (`POST /admin/api/backup/run`). Each backup is a consistent SQLite snapshot (`VACUUM INTO`), gzipped and uploaded to the S3/R2 bucket from the settings as `backups/fenfa-<UTC timestamp>.db.gz`; S3 credentials are required even with Local storage. It covers products, releases, devices, tokens, settings, and encrypted signing materials, but not installation package files kept on local disk. The database stores the S3 key and the Apple private key in plaintext, so keep the backup bucket private. To restore:

@@ -40,6 +40,35 @@ type ServerKey struct {
 	Value []byte
 }
 
+// UploadSession tracks a package a client sends straight to S3. The server
+// processes it after the client reports the upload complete.
+type UploadSession struct {
+	ID           string `gorm:"primaryKey;size:64"`
+	ProductID    string `gorm:"size:64"`
+	VariantID    string `gorm:"size:64"`
+	ReleaseID    string `gorm:"size:64"`
+	FileName     string `gorm:"size:255"`
+	SizeBytes    int64
+	PartSize     int64
+	ObjectKey    string `gorm:"size:512"`
+	MultipartID  string `gorm:"size:1024"`
+	Smart        bool
+	Version      string `gorm:"size:64"`
+	Build        int64
+	Channel      string `gorm:"size:64"`
+	MinOS        string `gorm:"size:64"`
+	Changelog    string `gorm:"type:text"`
+	ClientIP     string `gorm:"size:64"`
+	UserAgent    string `gorm:"size:512"`
+	Identifier   string `gorm:"size:255"`
+	Status       string `gorm:"index;size:16"` // uploading, processing, done or failed
+	ErrorStatus  int
+	ErrorCode    string `gorm:"size:64"`
+	ErrorMessage string `gorm:"type:text"`
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
 type Variant struct {
 	ID            string    `gorm:"primaryKey;size:64" json:"id"`
 	ProductID     string    `gorm:"index;index:idx_variants_prod_pub_sort,priority:1;size:64" json:"product_id"`

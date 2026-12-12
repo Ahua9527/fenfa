@@ -141,6 +141,9 @@ func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 	member.PUT("/releases/:releaseID", owned, handlers.AdminUpdateRelease(db))
 	member.DELETE("/releases/:releaseID", owned, handlers.AdminDeleteRelease(db))
 	member.GET("/upload-config", handlers.GetUploadConfig(db))
+	member.POST("/uploads", handlers.StartDirectUpload(db, cfg))
+	member.POST("/uploads/:uploadID/complete", handlers.CompleteDirectUpload(db, cfg))
+	member.GET("/uploads/:uploadID", handlers.GetDirectUpload(db, cfg))
 
 	// Configured admin tokens only.
 	admin := g.Group("/admin")

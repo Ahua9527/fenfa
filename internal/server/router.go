@@ -88,6 +88,7 @@ func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 	if cfg.Server.LANCache.Origin != "" {
 		cache := g.Group("/internal/lan-cache", handlers.RequireLANCache(cfg))
 		cache.GET(strings.TrimPrefix(lancache.FeedPath, "/internal/lan-cache"), handlers.LANCacheReleases(db))
+		cache.GET(strings.TrimPrefix(lancache.LANOnlyPath, "/internal/lan-cache"), handlers.LANCacheLANOnly(db))
 		cache.POST("/uploads/start", handlers.LANCacheUploadStart(db))
 		cache.POST("/uploads/complete", handlers.LANCacheUploadComplete(db))
 		cache.POST("/uploads/abort", handlers.LANCacheUploadAbort(db))

@@ -1,11 +1,15 @@
 package handlers
 
 import (
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,7 +29,11 @@ import (
 func LANPublishHandler(dir, origin string, key []byte, wake chan<- struct{}, files http.Handler) http.Handler {
 	pub := &lanPublisher{dir: dir, origin: origin, key: key, wake: wake, hc: &http.Client{Timeout: 2 * time.Minute}}
 	r := gin.New()
-	r.Use(gin.Recovery())
+	r.Use(gin.Recovery(), func(c *gin.Context) {
+		// Answers the uploader's probe (HEAD /) too: this cache passes on
+		// request_key and source_sha256 when the server keeps upload receipts.
+		c.Header("X-Fenfa-Upload-Receipts", "1")
+	})
 	r.POST("/upload", pub.upload(false))
 	r.POST("/smart-upload", pub.upload(true))
 	r.NoRoute(gin.WrapH(files))
@@ -39,11 +47,17 @@ type lanPublisher struct {
 	hc          *http.Client
 }
 
-// call posts to the server for the uploader. On failure it answers the
-// uploader with the server's error, or with failStatus and failCode when the
-// server could not be reached.
+// call posts to the server for the uploader (a GET when body is nil). On
+// failure it answers the uploader with the server's error, or with failStatus
+// and failCode when the server could not be reached.
 func (p *lanPublisher) call(c *gin.Context, path string, body, out any, failStatus int, failCode string) bool {
-	err := lancache.PostJSON(c.Request.Context(), p.hc, p.origin, p.key, c.GetHeader("X-Auth-Token"), path, body, out)
+	ctx, token := c.Request.Context(), c.GetHeader("X-Auth-Token")
+	var err error
+	if body == nil {
+		err = lancache.GetJSON(ctx, p.hc, p.origin, p.key, token, path, out)
+	} else {
+		err = lancache.PostJSON(ctx, p.hc, p.origin, p.key, token, path, body, out)
+	}
 	var origin *lancache.OriginError
 	switch {
 	case err == nil:
@@ -69,9 +83,26 @@ func (p *lanPublisher) upload(smart bool) gin.HandlerFunc {
 			return
 		}
 		ctx := c.Request.Context()
+		request, ok := p.request(c, smart, file)
+		if !ok {
+			return
+		}
+		body := gin.H{"variant_id": c.PostForm("variant_id"), "file_name": file.Filename}
+		if request != nil {
+			body["request"] = request
+		}
+		var answer json.RawMessage
 		var prep lanPublishPrepared
 		// Nothing is recorded yet, so the uploader can still upload another way.
-		if !p.call(c, "/admin/api/lan-publish/prepare", gin.H{"variant_id": c.PostForm("variant_id"), "file_name": file.Filename}, &prep, http.StatusConflict, lanPublishUnavailable) {
+		if !p.call(c, "/admin/api/lan-publish/prepare", body, &answer, http.StatusConflict, lanPublishUnavailable) {
+			return
+		}
+		if replayed(answer) {
+			okJSON(c, http.StatusOK, answer)
+			return
+		}
+		if err := json.Unmarshal(answer, &prep); err != nil {
+			errJSON(c, http.StatusConflict, lanPublishUnavailable, "invalid answer from the Fenfa server")
 			return
 		}
 		work, err := os.MkdirTemp(p.dir, ".publish-")
@@ -120,7 +151,7 @@ func (p *lanPublisher) upload(smart bool) gin.HandlerFunc {
 			VariantID: params.VariantID, FileName: name, Identifier: params.Identifier, Version: params.Version,
 			Build: params.Build, Channel: params.Channel, MinOS: params.MinOS, Changelog: params.Changelog,
 			SHA256: sha, Size: size, Notarized: notarized, Icon: extractUploadIcon(ctx, params, path, ext),
-			ClientIP: c.ClientIP(), UserAgent: c.Request.UserAgent(),
+			ClientIP: c.ClientIP(), UserAgent: c.Request.UserAgent(), Request: request,
 		}
 		if params.Platform == "ios" {
 			commit.Profile, commit.DeviceFamily = readEmbeddedProfile(path), readIPADeviceFamily(path)
@@ -139,6 +170,13 @@ func (p *lanPublisher) upload(smart bool) gin.HandlerFunc {
 		if !p.call(c, "/admin/api/lan-publish/commit", commit, &result, http.StatusBadGateway, "ORIGIN_UNREACHABLE") {
 			return
 		}
+		if replayed(result) {
+			// The release is an earlier upload of this request, recorded with
+			// its own signed file; queueing this one would make S3 get other
+			// bytes. A lost record of that upload is queued again by the sync.
+			okJSON(c, http.StatusOK, result)
+			return
+		}
 		var created struct {
 			Release struct {
 				ID string `json:"id"`
@@ -154,7 +192,7 @@ func (p *lanPublisher) upload(smart bool) gin.HandlerFunc {
 			// uploading again would record a second release.
 			log.Printf("[lan-publish] could not queue %s for S3: %v", created.Release.ID, err)
 			errJSON(c, http.StatusInternalServerError, "LAN_QUEUE_FAILED", fmt.Sprintf(
-				"release %s was recorded and can be installed in the office, but the office cache could not queue its upload to S3 (%v), so it will not become public. Do not upload it again: fix the cache's storage, then delete the release and upload it again",
+				"release %s was recorded and can be installed in the office, but the office cache could not queue its upload to S3 (%v), so it is not public yet. Do not upload it again: once the cache's storage is fixed, the cache queues it within a few minutes by itself. If it is still office-only after that, delete the release and upload it again",
 				created.Release.ID, err))
 			return
 		}
@@ -164,6 +202,54 @@ func (p *lanPublisher) upload(smart bool) gin.HandlerFunc {
 		}
 		okJSON(c, http.StatusCreated, result)
 	}
+}
+
+// request returns what the uploader asked for when it sent a request key and
+// the server keeps upload receipts, after checking that the package is the one
+// it names. It is nil otherwise, and the upload works as before.
+func (p *lanPublisher) request(c *gin.Context, smart bool, file *multipart.FileHeader) (*uploadRequest, bool) {
+	req := formUploadRequest(c, smart)
+	if req.RequestKey == "" {
+		return nil, true
+	}
+	var cfg struct {
+		UploadReceipts bool `json:"upload_receipts"`
+	}
+	if !p.call(c, "/admin/api/upload-config", nil, &cfg, http.StatusConflict, lanPublishUnavailable) {
+		return nil, false
+	}
+	if !cfg.UploadReceipts {
+		return nil, true
+	}
+	if _, err := req.receipt(""); err != nil {
+		errJSON(c, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+		return nil, false
+	}
+	f, err := file.Open()
+	if err != nil {
+		errJSON(c, http.StatusInternalServerError, "IO", err.Error())
+		return nil, false
+	}
+	defer f.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, f); err != nil {
+		errJSON(c, http.StatusInternalServerError, "IO", err.Error())
+		return nil, false
+	}
+	if hex.EncodeToString(hash.Sum(nil)) != req.SourceSHA256 {
+		errJSON(c, http.StatusBadRequest, "SOURCE_SHA256_MISMATCH", "the uploaded file does not match source_sha256")
+		return nil, false
+	}
+	return &req, true
+}
+
+// replayed reports whether the server answered with the release already
+// recorded for the request key, which goes to the uploader as it is.
+func replayed(answer json.RawMessage) bool {
+	var out struct {
+		Replayed bool `json:"replayed"`
+	}
+	return json.Unmarshal(answer, &out) == nil && out.Replayed
 }
 
 // sign processes the package as the server would. A macOS package without a

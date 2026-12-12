@@ -1,0 +1,197 @@
+package lancache
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/openprx/fenfa/internal/client"
+)
+
+func digest(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// fakeServer is enough of the Fenfa server for the cache's sync and uploads.
+type fakeServer struct {
+	mu       sync.Mutex
+	lanOnly  []LANOnly // nil: the server is too old to list them
+	failList bool
+	afters   []string
+	parts    map[string][]byte // uploaded bytes by release ID
+	complete []string
+}
+
+func (f *fakeServer) start(t *testing.T) *httptest.Server {
+	t.Helper()
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		reply := func(data any) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": data})
+		}
+		raw, _ := io.ReadAll(r.Body)
+		var body struct {
+			ReleaseID string `json:"release_id"`
+		}
+		_ = json.Unmarshal(raw, &body)
+		switch r.URL.Path {
+		case FeedPath:
+			reply(map[string]any{"files": []File{}})
+		case LANOnlyPath:
+			if f.lanOnly == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if f.failList {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			after := r.URL.Query().Get("after")
+			f.afters = append(f.afters, after)
+			page := []LANOnly{}
+			for _, rel := range f.lanOnly {
+				if rel.ID > after && len(page) < LANOnlyPageSize {
+					page = append(page, rel)
+				}
+			}
+			reply(map[string]any{"releases": page})
+		case "/internal/lan-cache/uploads/start":
+			reply(map[string]any{"key": "k", "upload_id": "u", "part_size": 1 << 20, "parts": []map[string]string{{"url": srv.URL + "/part/" + body.ReleaseID}}})
+		case "/internal/lan-cache/uploads/complete":
+			f.complete = append(f.complete, body.ReleaseID)
+			reply(map[string]any{})
+		default:
+			if id, ok := strings.CutPrefix(r.URL.Path, "/part/"); ok {
+				f.parts[id] = raw
+				w.Header().Set("ETag", `"e"`)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func writeOld(t *testing.T, path string, b []byte) {
+	t.Helper()
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func exists(dir, name string) bool {
+	_, err := os.Stat(filepath.Join(dir, name))
+	return err == nil
+}
+
+// The server recorded a release published here but its reply was lost, so
+// the cache has its file and no upload record. The sync queues it again,
+// only when the file has the digest the server has now, keeps the files of
+// all LAN-only releases, and the queued upload sends that file for that release.
+func TestSyncQueuesLANOnlyReleasesWithoutRecord(t *testing.T) {
+	dir := t.TempDir()
+	good := []byte("signed build")
+	wrong := []byte("other bytes!") // as long as good, so only the digest tells them apart
+	queued := []byte("queued build")
+	unused := []byte("unused build")
+	f := &fakeServer{parts: map[string][]byte{}}
+	// A full first page, so the cache has to ask for the next one.
+	for i := range LANOnlyPageSize {
+		f.lanOnly = append(f.lanOnly, LANOnly{ID: fmt.Sprintf("rel_a%04d", i), SHA256: digest([]byte{byte(i), byte(i >> 8)}), Size: 2})
+	}
+	// The file here named after rel_wrong's digest holds other bytes.
+	serverHas := digest([]byte("what the server has"))
+	f.lanOnly = append(f.lanOnly,
+		LANOnly{ID: "rel_good", SHA256: digest(good), Size: int64(len(good))},
+		LANOnly{ID: "rel_wrong", SHA256: serverHas, Size: int64(len(wrong))},
+		LANOnly{ID: "rel_queued", SHA256: digest(queued), Size: int64(len(queued))},
+	)
+	writeOld(t, filepath.Join(dir, digest(good)), good)
+	writeOld(t, filepath.Join(dir, serverHas), wrong)
+	writeOld(t, filepath.Join(dir, digest(queued)), queued)
+	writeOld(t, filepath.Join(dir, digest(unused)), unused)
+	if err := AddPending(dir, Pending{ReleaseID: "rel_queued", SHA256: digest(queued)}); err != nil {
+		t.Fatal(err)
+	}
+	srv := f.start(t)
+
+	if err := syncFiles(context.Background(), http.DefaultClient, dir, srv.URL, []byte("key"), 10); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.afters) != 2 || f.afters[0] != "" || f.afters[1] != "rel_a0499" {
+		t.Fatalf("pages asked after %q", f.afters)
+	}
+	pending, err := ListPending(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, p := range pending {
+		got[p.ReleaseID] = p.SHA256
+	}
+	if len(got) != 2 || got["rel_good"] != digest(good) || got["rel_queued"] != digest(queued) {
+		t.Fatalf("pending = %v, want rel_good and rel_queued only", got)
+	}
+	for _, name := range []string{digest(good), serverHas, digest(queued)} {
+		if !exists(dir, name) {
+			t.Fatalf("file %s of a LAN-only release was removed", name)
+		}
+	}
+	if exists(dir, digest(unused)) {
+		t.Fatal("unused file was kept")
+	}
+
+	err = uploadPending(context.Background(), http.DefaultClient, &client.Client{UploadHTTP: http.DefaultClient}, dir, srv.URL, []byte("key"), Pending{ReleaseID: "rel_good"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digest(f.parts["rel_good"]) != digest(good) || len(f.complete) != 1 || f.complete[0] != "rel_good" {
+		t.Fatalf("uploaded %q for %v", f.parts["rel_good"], f.complete)
+	}
+	if path, _ := pendingPath(dir, "rel_good"); exists(filepath.Dir(path), filepath.Base(path)) {
+		t.Fatal("upload record kept after the upload")
+	}
+}
+
+// A server that cannot list LAN-only releases syncs as before; one that fails
+// to list them now keeps every file until it can.
+func TestSyncWithoutLANOnlyList(t *testing.T) {
+	unused := []byte("unused build")
+	for _, tc := range []struct {
+		name     string
+		f        *fakeServer
+		wantKept bool
+	}{
+		{"older server", &fakeServer{}, false},
+		{"list fails", &fakeServer{lanOnly: []LANOnly{}, failList: true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeOld(t, filepath.Join(dir, digest(unused)), unused)
+			srv := tc.f.start(t)
+			err := syncFiles(context.Background(), http.DefaultClient, dir, srv.URL, []byte("key"), 10)
+			if (err != nil) != tc.wantKept || exists(dir, digest(unused)) != tc.wantKept {
+				t.Fatalf("err = %v, file kept = %v", err, exists(dir, digest(unused)))
+			}
+		})
+	}
+}

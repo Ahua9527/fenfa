@@ -141,6 +141,14 @@ func syncFiles(ctx context.Context, client *http.Client, dir, origin string, key
 			log.Printf("[lan-cache] sync %s: %v", file.SHA256, err)
 		}
 	}
+	// LAN-only releases beyond the list above still need their files here.
+	lanOnly, err := queueLANOnly(ctx, client, dir, origin, key)
+	if err != nil && !errors.Is(err, errNoLANOnlyList) {
+		return fmt.Errorf("list LAN-only releases: %w", err)
+	}
+	for digest := range lanOnly {
+		wanted[digest] = true
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err

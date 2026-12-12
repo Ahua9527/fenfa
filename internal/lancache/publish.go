@@ -3,12 +3,15 @@ package lancache
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,6 +119,19 @@ func PostJSON(ctx context.Context, hc *http.Client, origin string, key []byte, t
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	return doJSON(hc, req, key, token, out)
+}
+
+// GetJSON is PostJSON for a GET request.
+func GetJSON(ctx context.Context, hc *http.Client, origin string, key []byte, token, path string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+path, nil)
+	if err != nil {
+		return err
+	}
+	return doJSON(hc, req, key, token, out)
+}
+
+func doJSON(hc *http.Client, req *http.Request, key []byte, token string, out any) error {
 	req.Header.Set("Authorization", "Bearer "+FeedToken(key))
 	if token != "" {
 		req.Header.Set("X-Auth-Token", token)
@@ -144,8 +160,9 @@ func PostJSON(ctx context.Context, hc *http.Client, origin string, key []byte, t
 	return json.Unmarshal(env.Data, out)
 }
 
-// PendingMu is held while a pending release uploads to S3, and while
-// re-signing replaces the file of one, so the two do not overlap.
+// PendingMu is held while a pending release uploads to S3, while re-signing
+// replaces the file of one, and while lost records are queued again, so none
+// of these overlap.
 var PendingMu sync.Mutex
 
 // RunUploads uploads pending releases to S3 one at a time, on wake and every
@@ -232,4 +249,98 @@ func uploadPending(ctx context.Context, hc *http.Client, parts *client.Client, d
 func gone(err error) bool {
 	var origin *OriginError
 	return errors.As(err, &origin) && origin.Status == http.StatusGone
+}
+
+// LANOnlyPath lists the server's LAN-only releases, LANOnlyPageSize at a time
+// in ID order: GET LANOnlyPath?after=<last release ID of the previous page>.
+const LANOnlyPath = "/internal/lan-cache/lan-only"
+
+const LANOnlyPageSize = 500
+
+// LANOnly is a release published through the cache and not in S3 yet, with
+// the digest and size of its current signed file.
+type LANOnly struct {
+	ID     string `json:"id"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+}
+
+// errNoLANOnlyList means the server is older than LANOnlyPath.
+var errNoLANOnlyList = errors.New("the server cannot list LAN-only releases")
+
+// queueLANOnly gives an upload record back to each LAN-only release that has
+// none, when this cache holds its file with the digest the server has now: the
+// server recorded the release but its reply to the cache was lost. It returns
+// the digests of all LAN-only releases, whose files must stay.
+func queueLANOnly(ctx context.Context, hc *http.Client, dir, origin string, key []byte) (map[string]bool, error) {
+	// Held while listing too: re-signing changes the digest of a LAN-only
+	// release only while it holds the lock, so the list stays current.
+	PendingMu.Lock()
+	defer PendingMu.Unlock()
+	var all []LANOnly
+	for after := ""; ; {
+		var page struct {
+			Releases []LANOnly `json:"releases"`
+		}
+		pageCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err := GetJSON(pageCtx, hc, origin, key, "", LANOnlyPath+"?after="+url.QueryEscape(after), &page)
+		cancel()
+		var originErr *OriginError
+		if errors.As(err, &originErr) && originErr.Status == http.StatusNotFound {
+			return nil, errNoLANOnlyList
+		}
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, page.Releases...)
+		if len(page.Releases) < LANOnlyPageSize {
+			break
+		}
+		after = page.Releases[len(page.Releases)-1].ID
+	}
+	pending, err := ListPending(dir)
+	if err != nil {
+		return nil, err
+	}
+	queued := make(map[string]bool, len(pending))
+	for _, p := range pending {
+		queued[p.ReleaseID] = true
+	}
+	keep := make(map[string]bool, len(all))
+	for _, r := range all {
+		if !ValidDigest(r.SHA256) {
+			continue
+		}
+		keep[r.SHA256] = true
+		if queued[r.ID] || !holdsFile(dir, r) {
+			continue
+		}
+		if err := AddPending(dir, Pending{ReleaseID: r.ID, SHA256: r.SHA256}); err != nil {
+			log.Printf("[lan-cache] queue %s for S3: %v", r.ID, err)
+			continue
+		}
+		log.Printf("[lan-cache] queued %s for S3 again", r.ID)
+	}
+	return keep, nil
+}
+
+// holdsFile reports whether the cache has r's file with r's size and digest.
+func holdsFile(dir string, r LANOnly) bool {
+	f, err := os.Open(filepath.Join(dir, r.SHA256))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() != r.Size {
+		return false
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, f); err != nil {
+		return false
+	}
+	if hex.EncodeToString(hash.Sum(nil)) != r.SHA256 {
+		log.Printf("[lan-cache] file of %s does not match its SHA-256; not queued for S3", r.ID)
+		return false
+	}
+	return true
 }

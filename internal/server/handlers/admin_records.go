@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"github.com/openprx/fenfa/internal/apple"
 	"github.com/openprx/fenfa/internal/server/middleware"
 	"github.com/openprx/fenfa/internal/store"
 )
@@ -110,6 +111,10 @@ func parseLimitOffset(c *gin.Context, defLimit, maxLimit int) (int, int) {
 	return limit, offset
 }
 
+func validDeviceName(name string) bool {
+	return name != "" && utf8.RuneCountInString(name) <= 128 && !strings.ContainsFunc(name, unicode.IsControl)
+}
+
 func AdminRenameIOSDevice(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var input struct {
@@ -120,7 +125,7 @@ func AdminRenameIOSDevice(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		name := strings.TrimSpace(input.Name)
-		if name == "" || utf8.RuneCountInString(name) > 128 || strings.ContainsFunc(name, unicode.IsControl) {
+		if !validDeviceName(name) {
 			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "设备名称须为 1 至 128 个字符，且不能包含控制字符")
 			return
 		}
@@ -160,7 +165,7 @@ func listIOSDevices(db *gorm.DB, f deviceFilter, limit, offset int) ([]gin.H, in
 	items := make([]gin.H, 0, len(ds))
 	for _, d := range ds {
 		items = append(items, gin.H{
-			"id": d.ID, "udid": d.UDID, "device_name": d.DeviceName, "model": d.Model, "os_version": d.OSVersion,
+			"id": d.ID, "udid": d.UDID, "device_name": d.DeviceName, "model": d.Model, "model_name": apple.ModelName(d.Model), "os_version": d.OSVersion,
 			"created_at": d.CreatedAt, "verified_at": d.VerifiedAt, "apple_registered": d.AppleRegistered,
 			"apple_registered_at": d.AppleRegisteredAt, "apple_device_id": d.AppleDeviceID,
 		})

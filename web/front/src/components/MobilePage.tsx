@@ -52,6 +52,7 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
   const [preparedLAN, setPreparedLAN] = useState<string | null>(null)
   const [probingLAN, setProbingLAN] = useState(false)
   const [usedLAN, setUsedLAN] = useState(false)
+  const [deviceName, setDeviceName] = useState('')
   const lanProbe = useRef<AbortController | null>(null)
 
   const isIOS = variant.platform === 'ios'
@@ -93,6 +94,7 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
     markProfileStarted(); setPhase('profile')
     const p = new URLSearchParams({ variant: variant.id })
     if (release.id) p.set('release', release.id)
+    if (deviceName.trim()) p.set('name', deviceName.trim())
     const href = `/udid/profile.mobileconfig?${p.toString()}`
     track('bind', href); window.location.href = href
   }
@@ -195,6 +197,9 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
         {pinned && firstLine(release.changelog) ? <p className="m-note">{firstLine(release.changelog)}</p> : null}
         {statusText ? <p className={statusClass} role="status" aria-live="polite"><span className="dot" aria-hidden="true" /><span>{statusText}</span></p> : null}
         <div className="m-action-area">
+          {isIOS && phase === 'unbound' && !checkingReg ? (
+            <input className="gate-input" value={deviceName} onChange={(e) => setDeviceName(e.target.value)} maxLength={64} placeholder="设备名称，如：张三的 iPhone" aria-label="设备名称（选填）" autoComplete="off" />
+          ) : null}
           <button type="button" className={ctaClass} onClick={onCta} disabled={probingLAN || checkingReg || (!isAndroid && (phase === 'done' || (phase === 'ready' && !canInstall)))}>
             {isDone && <Icon name="check" size={18} />}<span>{ctaLabel}</span>
           </button>

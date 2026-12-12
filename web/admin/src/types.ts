@@ -27,7 +27,7 @@ export interface ProductSummary extends AdminProduct {
 }
 export interface ProductDetail { product: AdminProduct; variants: AdminVariant[]; usage?: { size_bytes: number; release_count: number } }
 export interface IOSDevice {
-  id: string; udid: string; device_name: string; model: string; os_version: string; created_at: string
+  id: string; udid: string; device_name: string; model: string; model_name: string; os_version: string; created_at: string
   verified_at?: string; apple_registered: boolean; apple_registered_at?: string; apple_device_id?: string
 }
 export interface IOSVariantOption { id: string; identifier: string; display_name: string; product_id: string; product_name: string }

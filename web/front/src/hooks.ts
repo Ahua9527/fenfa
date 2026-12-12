@@ -46,6 +46,10 @@ export function useQrCode(value: string, size: number): string {
 
 export function useUdidStatus(variantID: string, releaseID: string) {
   const [state, setState] = useState<{ bound: boolean; eligibility: UdidStatus['eligibility']; checking: boolean }>({ bound: false, eligibility: 'unknown', checking: true })
+  // A different build starts from "checking" again rather than showing the last build's answer.
+  const build = `${variantID}:${releaseID}`
+  const [shownBuild, setShownBuild] = useState(build)
+  if (shownBuild !== build) { setShownBuild(build); setState({ bound: false, eligibility: 'unknown', checking: true }) }
   const refresh = useCallback(async () => {
     if (!variantID) return
     setState((s) => ({ ...s, checking: true }))

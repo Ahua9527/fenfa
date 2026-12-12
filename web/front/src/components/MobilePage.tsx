@@ -20,6 +20,9 @@ function buildUrl(overrides: Record<string, string | null> = {}, full = false): 
   return full ? url.toString() : `${url.pathname}${url.search}`
 }
 const navigate = (o: Record<string, string | null>) => { window.location.href = buildUrl(o) }
+const initialPhase = (variant: VariantItem, release: ReleaseItem): Phase =>
+  variant.platform !== 'ios' || release.provisioning_profile?.provisions_all_devices ? 'ready'
+    : profileStartedRecently() ? 'profile' : 'unbound'
 
 function StatePage({ data, tablet, topRight, faded, meta, children, footer }: {
   data: ProductPayload; tablet: boolean; topRight?: ReactNode; faded?: boolean; meta: string; children: ReactNode; footer?: ReactNode
@@ -43,10 +46,7 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
 }) {
   const [sheet, setSheet] = useState<SheetKind>('')
   const [copied, setCopied] = useState(false)
-  const [phase, setPhase] = useState<Phase>(() =>
-    variant.platform !== 'ios' || release.provisioning_profile?.provisions_all_devices ? 'ready'
-      : profileStartedRecently() ? 'profile' : 'unbound',
-  )
+  const [phase, setPhase] = useState<Phase>(() => initialPhase(variant, release))
   const [started, setStarted] = useState(false)
   const [progress, setProgress] = useState(false)
   const [preparedLAN, setPreparedLAN] = useState<string | null>(null)
@@ -56,6 +56,15 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
   const [officeOnly, setOfficeOnly] = useState(false)
   const [deviceName, setDeviceName] = useState('')
   const lanProbe = useRef<AbortController | null>(null)
+  // A re-check that brings a different build starts its install state afresh, while an open
+  // sheet and a typed device name stay. The same build going from uploading to public keeps it all.
+  const build = `${variant.id}:${release.id}`
+  const [shownBuild, setShownBuild] = useState(build)
+  if (shownBuild !== build) {
+    setShownBuild(build)
+    setPhase(initialPhase(variant, release)); setStarted(false); setProgress(false)
+    setPreparedLAN(null); setProbingLAN(false); setUsedLAN(false); setOfficeOnly(false)
+  }
 
   const isIOS = variant.platform === 'ios'
   const isAndroid = variant.platform === 'android'
@@ -65,7 +74,7 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
   const needsReg = isIOS && !release.provisioning_profile?.provisions_all_devices
   const udid = useUdidStatus(needsReg ? variant.id : '', release.id)
   const checkingReg = needsReg && phase === 'unbound' && udid.checking
-  useEffect(() => () => lanProbe.current?.abort(), [])
+  useEffect(() => () => lanProbe.current?.abort(), [build])
 
   useEffect(() => {
     if (!needsReg || expired || webview || phase === 'done' || udid.checking) return
@@ -209,7 +218,8 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
         {pinned && firstLine(release.changelog) ? <p className="m-note">{firstLine(release.changelog)}</p> : null}
         {statusText ? <p className={statusClass} role="status" aria-live="polite"><span className="dot" aria-hidden="true" /><span>{statusText}</span></p> : null}
         <div className="m-action-area">
-          {isIOS && phase === 'unbound' && !checkingReg ? (
+          {/* A typed name stays on screen while a newer build is being checked. */}
+          {isIOS && phase === 'unbound' && (!checkingReg || deviceName) ? (
             <input className="gate-input" value={deviceName} onChange={(e) => setDeviceName(e.target.value)} maxLength={64} placeholder="设备名称，如：张三的 iPhone" aria-label="设备名称（选填）" autoComplete="off" />
           ) : null}
           <button type="button" className={ctaClass} onClick={onCta} disabled={probingLAN || checkingReg || (!isAndroid && (phase === 'done' || (phase === 'ready' && !canInstall)))}>

@@ -115,14 +115,26 @@ func syncFiles(ctx context.Context, client *http.Client, dir, origin string, key
 	wanted := make(map[string]bool, len(files))
 	for _, file := range files {
 		u, err := url.Parse(file.URL)
-		if !ValidDigest(file.SHA256) || file.Size <= 0 || err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		// An empty URL is a LAN-only release: published here and not in S3 yet.
+		if !ValidDigest(file.SHA256) || file.Size <= 0 || err != nil || file.URL != "" && (u.Scheme != "https" || u.Hostname() == "" || u.User != nil) {
 			return errors.New("invalid file in release list")
 		}
 		wanted[file.SHA256] = true
 	}
+	pending, err := ListPending(dir)
+	if err != nil {
+		return err
+	}
+	for _, p := range pending {
+		wanted[p.SHA256] = true
+	}
 	for _, file := range files {
 		dst := filepath.Join(dir, file.SHA256)
 		if info, err := os.Stat(dst); err == nil && info.Mode().IsRegular() && info.Size() == file.Size {
+			continue
+		}
+		if file.URL == "" {
+			log.Printf("[lan-cache] LAN-only file %s is missing from the cache", file.SHA256)
 			continue
 		}
 		if err := syncFile(ctx, client, dir, dst, file); err != nil {
@@ -135,6 +147,10 @@ func syncFiles(ctx context.Context, client *http.Client, dir, origin string, key
 	}
 	for _, entry := range entries {
 		if entry.Type().IsRegular() && ValidDigest(entry.Name()) && !wanted[entry.Name()] {
+			// A package published here a moment ago may not be in the list yet.
+			if info, err := entry.Info(); err != nil || time.Since(info.ModTime()) < time.Hour {
+				continue
+			}
 			if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
 				return err
 			}

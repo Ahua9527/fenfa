@@ -252,6 +252,30 @@ func LANCacheUploadStart(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
+// LANCacheUploadAbort drops the parts of an S3 upload the cache gave up on.
+func LANCacheUploadAbort(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req struct {
+			Key      string `json:"key"`
+			UploadID string `json:"upload_id"`
+		}
+		if c.ShouldBindJSON(&req) != nil || req.Key == "" || req.UploadID == "" {
+			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "key and upload_id are required")
+			return
+		}
+		settings, _ := getCachedSettings(db)
+		cloud, err := privateS3Client(settings)
+		if err == nil {
+			err = cloud.AbortMultipartUpload(c.Request.Context(), req.Key, req.UploadID)
+		}
+		if err != nil {
+			errJSON(c, http.StatusBadGateway, "S3", err.Error())
+			return
+		}
+		okJSON(c, http.StatusOK, gin.H{})
+	}
+}
+
 // LANCacheUploadComplete joins the uploaded parts and makes the release public.
 func LANCacheUploadComplete(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {

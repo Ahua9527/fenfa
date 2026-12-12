@@ -1,0 +1,185 @@
+package handlers
+
+import (
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/openprx/fenfa/internal/lancache"
+	"github.com/openprx/fenfa/internal/store"
+)
+
+// LANPublishHandler runs on the office cache. It takes the same /upload and
+// /smart-upload requests as the server, processes the package here with the
+// server's signing materials, stores it in dir and records it on the server
+// as a LAN-only release; the upload to S3 follows in the background (wake).
+// Other requests go to files.
+func LANPublishHandler(dir, origin string, key []byte, wake chan<- struct{}, files http.Handler) http.Handler {
+	pub := &lanPublisher{dir: dir, origin: origin, key: key, wake: wake, hc: &http.Client{Timeout: 2 * time.Minute}}
+	r := gin.New()
+	r.Use(gin.Recovery())
+	r.POST("/upload", pub.upload(false))
+	r.POST("/smart-upload", pub.upload(true))
+	r.NoRoute(gin.WrapH(files))
+	return r
+}
+
+type lanPublisher struct {
+	dir, origin string
+	key         []byte
+	wake        chan<- struct{}
+	hc          *http.Client
+}
+
+// call posts to the server for the uploader. On failure it answers the
+// uploader with the server's error, or with failStatus and failCode when the
+// server could not be reached.
+func (p *lanPublisher) call(c *gin.Context, path string, body, out any, failStatus int, failCode string) bool {
+	err := lancache.PostJSON(c.Request.Context(), p.hc, p.origin, p.key, c.GetHeader("X-Auth-Token"), path, body, out)
+	var origin *lancache.OriginError
+	switch {
+	case err == nil:
+		return true
+	case errors.As(err, &origin):
+		c.Data(origin.Status, "application/json", origin.Body)
+	default:
+		log.Printf("[lan-publish] %s: %v", path, err)
+		errJSON(c, failStatus, failCode, "could not reach the Fenfa server")
+	}
+	return false
+}
+
+func (p *lanPublisher) upload(smart bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.GetHeader("X-Auth-Token") == "" {
+			errJSON(c, http.StatusUnauthorized, "UNAUTHORIZED", "missing token")
+			return
+		}
+		file, err := c.FormFile("app_file")
+		if err != nil {
+			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", "missing app_file")
+			return
+		}
+		ctx := c.Request.Context()
+		var prep lanPublishPrepared
+		// Nothing is recorded yet, so the uploader can still upload another way.
+		if !p.call(c, "/admin/api/lan-publish/prepare", gin.H{"variant_id": c.PostForm("variant_id"), "file_name": file.Filename}, &prep, http.StatusConflict, lanPublishUnavailable) {
+			return
+		}
+		work, err := os.MkdirTemp(p.dir, ".publish-")
+		if err != nil {
+			errJSON(c, http.StatusInternalServerError, "IO", err.Error())
+			return
+		}
+		defer os.RemoveAll(work)
+		ext := detectFileExt(file.Filename)
+		name := safeUploadFilename(file.Filename, ext)
+		path := filepath.Join(work, name)
+		if err := c.SaveUploadedFile(file, path); err != nil {
+			errJSON(c, http.StatusInternalServerError, "IO", err.Error())
+			return
+		}
+		if requiresZipMagic(ext) && !hasZipMagicFile(path) {
+			errJSON(c, http.StatusBadRequest, "BAD_FILE", "invalid archive")
+			return
+		}
+		params := plainUploadParams(prep.Target, formUploadFields(c))
+		if smart {
+			parsed, err := parsePackage(ext, path, file.Filename, file.Size)
+			if err != nil {
+				errJSON(c, http.StatusBadRequest, "PARSE_ERROR", err.Error())
+				return
+			}
+			params = smartUploadParams(prep.Target, formUploadFields(c), parsed)
+			name = smartUploadFilename(file.Filename, params.Version, ext)
+		}
+
+		notarized, err := p.sign(c, prep, params, path)
+		if errors.Is(err, errNotNotarized) {
+			errJSON(c, http.StatusUnprocessableEntity, "NOT_NOTARIZED", err.Error())
+			return
+		}
+		if err != nil {
+			errJSON(c, http.StatusUnprocessableEntity, "SIGNING_FAILED", err.Error())
+			return
+		}
+		sha, size, err := hashReleaseFile(path)
+		if err != nil {
+			errJSON(c, http.StatusInternalServerError, "IO", err.Error())
+			return
+		}
+		commit := lanPublishCommit{
+			VariantID: params.VariantID, FileName: name, Identifier: params.Identifier, Version: params.Version,
+			Build: params.Build, Channel: params.Channel, MinOS: params.MinOS, Changelog: params.Changelog,
+			SHA256: sha, Size: size, Notarized: notarized, Icon: extractUploadIcon(ctx, params, path, ext),
+			ClientIP: c.ClientIP(), UserAgent: c.Request.UserAgent(),
+		}
+		if params.Platform == "ios" {
+			commit.Profile, commit.DeviceFamily = readEmbeddedProfile(path), readIPADeviceFamily(path)
+		}
+		// Keep the file before recording the release, so a recorded release is
+		// always here. A file no release uses is removed by the next sync.
+		dst := filepath.Join(p.dir, sha)
+		now := time.Now()
+		if err := os.Rename(path, dst); err != nil || os.Chtimes(dst, now, now) != nil {
+			errJSON(c, http.StatusInternalServerError, "IO", "could not store the package in the cache")
+			return
+		}
+		var result json.RawMessage
+		// The release may have been recorded even if the reply was lost, so
+		// the uploader must not upload it again another way.
+		if !p.call(c, "/admin/api/lan-publish/commit", commit, &result, http.StatusBadGateway, "ORIGIN_UNREACHABLE") {
+			return
+		}
+		var created struct {
+			Release struct {
+				ID string `json:"id"`
+			} `json:"release"`
+		}
+		if err := json.Unmarshal(result, &created); err == nil {
+			err = lancache.AddPending(p.dir, lancache.Pending{ReleaseID: created.Release.ID, SHA256: sha})
+		}
+		if err != nil {
+			log.Printf("[lan-publish] could not queue %s for S3: %v", created.Release.ID, err)
+		}
+		select {
+		case p.wake <- struct{}{}:
+		default:
+		}
+		okJSON(c, http.StatusCreated, result)
+	}
+}
+
+// sign processes the package as the server would. A macOS package without a
+// signing policy must already be notarized; the server keeps macOS variants
+// with a policy, as notarizing needs its App Store Connect key.
+func (p *lanPublisher) sign(c *gin.Context, prep lanPublishPrepared, params uploadParams, path string) (bool, error) {
+	kit := prep.Signing
+	if kit == nil {
+		if params.Platform == "macos" {
+			return true, requireNotarizedMac(c.Request.Context(), path)
+		}
+		return false, nil
+	}
+	var fetch func(string, *x509.Certificate, []byte) ([]byte, error)
+	if params.Platform == "ios" {
+		fetch = func(id string, cert *x509.Certificate, current []byte) ([]byte, error) {
+			var out struct {
+				Profile []byte `json:"profile"`
+			}
+			err := lancache.PostJSON(c.Request.Context(), p.hc, p.origin, p.key, c.GetHeader("X-Auth-Token"), "/admin/api/lan-publish/profile",
+				gin.H{"variant_id": params.VariantID, "bundle_id": id, "certificate": cert.Raw, "current": current}, &out)
+			return out.Profile, err
+		}
+	}
+	stage := func(dir string) error { return writeMaterialFiles(dir, kit.Files) }
+	_, notarized, err := signPackage(c.Request.Context(), params.Platform, path, kit.Policy, "", stage, fetch, store.SystemSettings{})
+	return notarized, err
+}

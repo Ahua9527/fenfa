@@ -50,6 +50,8 @@ type AccessTokenInput struct {
 type UploadConfigData struct {
 	StorageType  string `json:"storage_type"`
 	UploadDomain string `json:"upload_domain,omitempty"`
+	// LANCacheOrigin is the office cache that can publish packages first.
+	LANCacheOrigin string `json:"lan_cache_origin,omitempty"`
 }
 
 type ProductSummary struct {

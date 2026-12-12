@@ -90,6 +90,7 @@ func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 		cache.GET(strings.TrimPrefix(lancache.FeedPath, "/internal/lan-cache"), handlers.LANCacheReleases(db))
 		cache.POST("/uploads/start", handlers.LANCacheUploadStart(db))
 		cache.POST("/uploads/complete", handlers.LANCacheUploadComplete(db))
+		cache.POST("/uploads/abort", handlers.LANCacheUploadAbort(db))
 	}
 	g.POST("/events", handlers.PostEvent(db))
 	g.GET("/udid/profile.mobileconfig", handlers.UDIDProfile(db, cfg))

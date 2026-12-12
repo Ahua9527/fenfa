@@ -139,6 +139,13 @@ func smartUploadParams(target uploadTarget, f uploadFields, parsed gin.H) upload
 	return p
 }
 
+// smartUploadFilename names a parsed package after its original name, the
+// upload time and its version.
+func smartUploadFilename(original, version, ext string) string {
+	stem := strings.TrimSuffix(filepath.Base(original), filepath.Ext(filepath.Base(original)))
+	return fmt.Sprintf("%s_%s_%s%s", coalesceFirstNonEmpty(sanitizeFilename(stem), "app"), time.Now().Format("20060102_150405"), coalesceFirstNonEmpty(sanitizeFilename(version), "0"), ext)
+}
+
 func Upload(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		target, file, _, ok := parseUploadFormTarget(c, db)
@@ -185,8 +192,7 @@ func SmartUpload(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 		}
 		p := smartUploadParams(target, formUploadFields(c), parsed)
 		p.SavedFilePath = origPath
-		stem := strings.TrimSuffix(filepath.Base(file.Filename), filepath.Ext(filepath.Base(file.Filename)))
-		p.Filename = fmt.Sprintf("%s_%s_%s%s", coalesceFirstNonEmpty(sanitizeFilename(stem), "app"), time.Now().Format("20060102_150405"), coalesceFirstNonEmpty(sanitizeFilename(p.Version), "0"), ext)
+		p.Filename = smartUploadFilename(file.Filename, p.Version, ext)
 		doUpload(c, db, cfg, file, p)
 	}
 }

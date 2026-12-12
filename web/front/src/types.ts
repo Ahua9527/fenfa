@@ -8,7 +8,7 @@ export interface ProvisioningProfile {
 }
 export interface ReleaseItem {
   id: string; version: string; build?: number; created_at: string; download_count?: number; size_bytes?: number
-  channel?: string; min_os?: string; changelog?: string; notarized?: boolean; lan_cache?: boolean; device_family?: string
+  channel?: string; min_os?: string; changelog?: string; notarized?: boolean; lan_cache?: boolean; uploading?: boolean; device_family?: string
   actions: ReleaseActions; provisioning_profile?: ProvisioningProfile
 }
 export interface VariantItem {

@@ -8,8 +8,11 @@ import (
 	"os"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	"github.com/openprx/fenfa/internal/config"
 	"github.com/openprx/fenfa/internal/lancache"
+	"github.com/openprx/fenfa/internal/server/handlers"
 )
 
 func runCache(args []string) error {
@@ -34,7 +37,11 @@ func runCache(args []string) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	wake := make(chan struct{}, 1)
 	go lancache.RunSync(ctx, *dir, *origin, key, *keep)
-	server := &http.Server{Addr: *listen, Handler: lancache.Handler(*dir, *origin, key), ReadHeaderTimeout: 5 * time.Second}
+	go lancache.RunUploads(ctx, *dir, *origin, key, wake)
+	gin.SetMode(gin.ReleaseMode)
+	handler := handlers.LANPublishHandler(*dir, *origin, key, wake, lancache.Handler(*dir, *origin, key))
+	server := &http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	return server.ListenAndServe()
 }

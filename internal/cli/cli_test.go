@@ -193,6 +193,58 @@ func TestReleasePublishReportsFailedVisibilityUpdate(t *testing.T) {
 	}
 }
 
+// A stopped cache behind a live reverse proxy answers 502: doctor must call it
+// unavailable and uploads must go direct without posting to it.
+func TestUploadSkipsLANCacheAnsweringBadGateway(t *testing.T) {
+	backend, workDir := startTestFenfaServer(t)
+	var cachePosts atomic.Int32
+	cache := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			cachePosts.Add(1)
+		}
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(cache.Close)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/admin/api/upload-config" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": map[string]any{"storage_type": "local", "lan_cache_origin": cache.URL}})
+			return
+		}
+		backend.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(proxy.Close)
+	t.Setenv("FENFA_SERVER", proxy.URL)
+	t.Setenv("FENFA_UPLOAD_URL", "")
+	t.Setenv("FENFA_TOKEN", "test-admin-token")
+	t.Setenv("FENFA_CONFIG", filepath.Join(workDir, "cli-config.json"))
+
+	code, env, _, stderr := runCLI(t, "", "doctor", "--json")
+	if code != client.ExitOK || env["data"].(map[string]any)["ok"] != true {
+		t.Fatalf("doctor: code=%d env=%v stderr=%s", code, env, stderr)
+	}
+	lanCheck := ""
+	for _, c := range env["data"].(map[string]any)["checks"].([]any) {
+		if c := c.(map[string]any); c["name"] == "upload.lan_cache" {
+			lanCheck, _ = c["message"].(string)
+		}
+	}
+	if !strings.Contains(lanCheck, "unreachable") {
+		t.Fatalf("doctor should report the cache unavailable, got %q", lanCheck)
+	}
+
+	artifact := filepath.Join(workDir, "Orbit-1.0.0-arm64.dmg")
+	if err := os.WriteFile(artifact, []byte("installer"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, env, _, stderr = runCLI(t, "", "release", "upload", artifact, "--product", "orbit", "--create-missing", "--json")
+	if code != client.ExitOK || cachePosts.Load() != 0 {
+		t.Fatalf("upload: code=%d cache posts=%d stderr=%s", code, cachePosts.Load(), stderr)
+	}
+	if id, _ := env["data"].(map[string]any)["release"].(map[string]any)["id"].(string); id == "" {
+		t.Fatalf("no release id in upload output: %v", env)
+	}
+}
+
 func TestCLIEndToEndAgentWorkflow(t *testing.T) {
 	t.Setenv("FENFA_SERVER", "")
 	t.Setenv("FENFA_URL", "")

@@ -113,6 +113,7 @@ type Release struct {
 	Notarized     bool      `json:"notarized"`
 	DownloadCount int64     `gorm:"index" json:"download_count"`
 	Channel       string    `gorm:"size:64" json:"channel"`
+	DeviceFamily  string    `gorm:"size:32" json:"device_family"` // iOS only: "iphone", "ipad" or "iphone,ipad"
 	CreatedAt     time.Time `gorm:"index;index:idx_releases_var_build_created,priority:3,sort:desc;index:idx_releases_app_created,priority:2,sort:desc" json:"created_at"`
 }
 

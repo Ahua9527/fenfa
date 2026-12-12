@@ -21,12 +21,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"howett.net/plist"
 
 	"github.com/openprx/fenfa/internal/config"
 	s3client "github.com/openprx/fenfa/internal/s3"
@@ -315,6 +317,7 @@ func finishUpload(ctx context.Context, db *gorm.DB, cfg *config.Config, p upload
 	var profile *store.ProvisioningProfile
 	if p.Platform == "ios" {
 		profile = readProvisioningProfile(release.ID, destPath)
+		release.DeviceFamily = readIPADeviceFamily(destPath)
 	}
 	iconData := extractUploadIcon(ctx, p, destPath, release.FileExt)
 
@@ -615,6 +618,37 @@ func readProvisioningProfile(releaseID, ipaPath string) *store.ProvisioningProfi
 		}
 	}
 	return nil
+}
+
+// readIPADeviceFamily reports which devices the app declares in UIDeviceFamily (1 = iPhone, 2 = iPad).
+// Apple treats a missing key as iPhone only.
+func readIPADeviceFamily(ipaPath string) string {
+	zr, err := zip.OpenReader(ipaPath)
+	if err != nil {
+		return ""
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		if strings.HasPrefix(f.Name, "Payload/") && strings.Count(f.Name, "/") == 2 && strings.HasSuffix(f.Name, ".app/Info.plist") {
+			var info struct {
+				Family []int `plist:"UIDeviceFamily"`
+			}
+			if _, err := plist.Unmarshal(readZipLimited(f, maxArchiveMemberBytes), &info); err != nil {
+				return ""
+			}
+			iphone, ipad := len(info.Family) == 0 || slices.Contains(info.Family, 1), slices.Contains(info.Family, 2)
+			switch {
+			case iphone && ipad:
+				return "iphone,ipad"
+			case ipad:
+				return "ipad"
+			case iphone:
+				return "iphone"
+			}
+			return ""
+		}
+	}
+	return ""
 }
 
 func parseProvisioningProfileToStore(releaseID string, provisionData []byte) *store.ProvisioningProfile {

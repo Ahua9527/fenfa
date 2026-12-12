@@ -105,7 +105,7 @@ func ProductDetailJSON(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 				rd := gin.H{
 					"id": r.ID, "version": r.Version, "build": r.Build, "created_at": r.CreatedAt,
 					"download_count": r.DownloadCount, "size_bytes": r.SizeBytes, "channel": r.Channel,
-					"min_os": r.MinOS, "changelog": r.Changelog, "notarized": r.Notarized,
+					"min_os": r.MinOS, "changelog": r.Changelog, "notarized": r.Notarized, "device_family": r.DeviceFamily,
 					"actions": releaseActions(productKey, v.Platform, domains, r.ID, grantParam),
 				}
 				if cfg.Server.LANCache.Origin != "" && strings.HasPrefix(r.StoragePath, "s3://") {

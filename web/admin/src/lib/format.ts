@@ -7,6 +7,9 @@ const pad = (n: number) => String(n).padStart(2, '0')
 const parseDate = (v?: string) => { if (!v) return null; const d = new Date(v); return Number.isNaN(d.getTime()) ? null : d }
 
 export const platformLabel = (p: string) => PLATFORMS[p as Platform] || p
+
+// iOS builds report which devices they support; older builds without it are shown as iOS.
+export const iosPlatformLabel = (family?: string) => (family === 'ipad' ? 'iPadOS' : family === 'iphone,ipad' ? 'iOS · iPadOS' : 'iOS')
 export const eventTypeLabel = (t: string) => EVENTS[t] || t
 export const joinClasses = (...parts: Array<string | false | null | undefined>) => parts.filter(Boolean).join(' ')
 export const slugify = (v: string) => v.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')

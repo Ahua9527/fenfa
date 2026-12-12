@@ -83,7 +83,7 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
   const shareUrl = buildUrl({}, true)
   const qr = useQrCode(shareUrl, 172)
   const lines = changelogLines(release.changelog)
-  const metaParts = [pinned ? '固定版本' : '', release.version, release.build ? `Build ${release.build}` : '', releaseSize(release), release.min_os ? `${platformLabel(variant.platform)} ${cleanMinOS(release.min_os)}+` : ''].filter(Boolean)
+  const metaParts = [pinned ? '固定版本' : '', release.version, release.build ? `Build ${release.build}` : '', releaseSize(release), release.min_os ? `${tablet ? 'iPadOS' : platformLabel(variant.platform)} ${cleanMinOS(release.min_os)}+` : ''].filter(Boolean)
   const latestLinkRelease = latest && latest.id !== release.id ? latest : null
   const canInstall = Boolean(release.actions.ios_install)
   const track = (type: string, href: string) => postEvent(type, variant.id, release.id, { product_id: data.product.id, platform: variant.platform, href, path: window.location.pathname })
@@ -119,6 +119,14 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
       <StatePage data={data} tablet={tablet} meta={releaseMeta(release)} topRight={<span className="safari-cue"><span>点右上角在 Safari 打开</span><Icon name="safari" size={16} /></span>}>
         <p className="state-hint">请在 Safari 中打开以继续安装</p>
         <button type="button" className={joinClasses('cta', copied ? 'cta--done' : 'cta--primary', 'cta--wide')} onClick={() => handleCopy(shareUrl)}>{copied ? '已复制链接' : '复制安装链接'}</button>
+      </StatePage>
+    )
+  }
+  if (isIOS && !client.ipad && release.device_family === 'ipad') {
+    return (
+      <StatePage data={data} tablet={tablet} meta={releaseMeta(release)}>
+        <p className="status-line status-line--wait" role="status"><span className="dot" aria-hidden="true" /><span>此应用仅支持 iPad</span></p>
+        <button type="button" className={joinClasses('cta', copied ? 'cta--done' : 'cta--primary', 'cta--wide')} onClick={() => handleCopy(shareUrl)}>{copied ? '已复制链接' : '复制链接，到 iPad 上打开'}</button>
       </StatePage>
     )
   }

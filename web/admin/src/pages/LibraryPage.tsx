@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Icon } from '../components/Icon'
 import { Field, Modal, useFeedback } from '../components/Feedback'
 import { copyText, createProduct } from '../lib/api'
-import { glyphColor, joinClasses, platformLabel, relativeDate, slugify } from '../lib/format'
+import { glyphColor, iosPlatformLabel, joinClasses, platformLabel, relativeDate, slugify } from '../lib/format'
 import { navigate } from '../lib/router'
 import type { ProductSummary } from '../types'
 
@@ -63,7 +63,7 @@ export function LibraryPage({ products, loading, reload }: { products: ProductSu
                 <span>{p.latest_version ? `${p.latest_version}${p.latest_build ? ` · Build ${p.latest_build}` : ''}` : '尚未发布版本'}</span>
                 <span className="prod-dim">{p.downloads || 0} 次下载 · {relativeDate(p.latest_release_at || p.updated_at) || '—'}</span>
               </div>
-              <p className="prod-platforms">{p.platforms?.length ? p.platforms.map(platformLabel).join(' · ') : '待添加平台'}</p>
+              <p className="prod-platforms">{p.platforms?.length ? p.platforms.map((pl) => (pl === 'ios' ? iosPlatformLabel(p.ios_device_family) : platformLabel(pl))).join(' · ') : '待添加平台'}</p>
               <div className="prod-foot">
                 <a className="text-link" href={`#/products/${p.id}`}>管理与发布 →</a>
                 <button type="button" className="copy-btn" onClick={async () => { if (await copyText(`${window.location.origin}/products/${p.slug}`)) setCopiedID(p.id); else notify('复制失败，请手动复制', 'danger') }}>

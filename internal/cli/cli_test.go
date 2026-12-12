@@ -91,6 +91,13 @@ func startTestFenfaServerDB(t *testing.T) (*httptest.Server, string, *gorm.DB) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
+	// One connection, as store.OpenDB uses: with several, concurrent uploads
+	// in a shared-cache memory database fail with "database table is locked".
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
 	if err := store.AutoMigrate(db); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}

@@ -73,8 +73,11 @@ func receiptUploads(ctx context.Context, c *client.Client, explicitKey string) (
 
 // prepareUpload gives req a request key: explicitKey if set, else the one
 // saved for this upload by an earlier run, else a new one, saved now under
-// stateDir. When the key was already used, it asks the server first and
+// stateDir. When a saved key was already used, it asks the server first and
 // returns the release it recorded, in which case nothing is to be uploaded.
+// An explicit key is not looked up, since it may have been used for another
+// package: the upload is sent, and the server replays the release recorded
+// for the same request or refuses a different one (409).
 // It returns the pending upload to confirm with done once the upload succeeds.
 func prepareUpload(ctx context.Context, c *client.Client, server, stateDir, explicitKey string, req *client.UploadRequest) (*client.UploadResult, *pendingUpload, error) {
 	sum, err := fileSHA256(req.FilePath)
@@ -84,8 +87,7 @@ func prepareUpload(ctx context.Context, c *client.Client, server, stateDir, expl
 	req.SourceSHA256 = sum
 	if explicitKey != "" {
 		req.RequestKey = explicitKey
-		res, err := recordedUpload(ctx, c, req, "pass a new --idempotency-key to upload the package as a new release")
-		return res, &pendingUpload{Key: explicitKey}, err
+		return nil, &pendingUpload{Key: explicitKey}, nil
 	}
 
 	// The same upload: same server, variant, package, file name and release fields.
@@ -99,7 +101,7 @@ func prepareUpload(ctx context.Context, c *client.Client, server, stateDir, expl
 			return nil, nil, fmt.Errorf("read saved upload request key %s: unreadable; delete the file only if no earlier run of this upload may have recorded a release", p.path)
 		}
 		req.RequestKey = p.Key
-		res, err := recordedUpload(ctx, c, req, "run the command again to upload the package as a new release")
+		res, err := recordedUpload(ctx, c, req)
 		if isAPIStatus(err, 410, nil) {
 			// That release was deleted: this upload is over, and running it again records a new one.
 			if dErr := p.done(); dErr != nil {
@@ -123,16 +125,17 @@ func prepareUpload(ctx context.Context, c *client.Client, server, stateDir, expl
 }
 
 // recordedUpload returns the release the server recorded for req's request
-// key, or nil when it recorded none and the upload should be sent. When that
-// release was deleted, it fails with 410 and tells how to upload anew.
-func recordedUpload(ctx context.Context, c *client.Client, req *client.UploadRequest, anew string) (*client.UploadResult, error) {
+// key, or nil when it recorded none and the upload should be sent. The key
+// was saved for exactly this upload, so a release recorded for it is this
+// upload's. When that release was deleted, it fails with 410.
+func recordedUpload(ctx context.Context, c *client.Client, req *client.UploadRequest) (*client.UploadResult, error) {
 	res, err := c.UploadReceipt(ctx, req.VariantID, req.RequestKey)
 	var apiErr *client.APIError
 	switch {
 	case isAPIStatus(err, 404, nil):
 		return nil, nil
 	case isAPIStatus(err, 410, &apiErr):
-		return nil, &client.APIError{StatusCode: 410, Code: apiErr.Code, Message: apiErr.Message + "; an earlier run of this upload recorded it; " + anew}
+		return nil, &client.APIError{StatusCode: 410, Code: apiErr.Code, Message: apiErr.Message + "; an earlier run of this upload recorded it. Run the command again to upload the package as a new release"}
 	}
 	return res, err
 }
@@ -169,16 +172,18 @@ func fileSHA256(path string) (string, error) {
 
 // uploadFailed explains an upload error. A server or cache that took the file
 // may have recorded the release before the reply was lost, so unless the
-// server rejected the upload (4xx), say how to retry without a second release.
+// server rejected the upload (4xx) or the cache says it recorded it
+// (LAN_QUEUE_FAILED, which says what to do), say how to retry without a
+// second release.
 func uploadFailed(err error, p *pendingUpload) error {
 	var apiErr *client.APIError
-	if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 {
+	if errors.As(err, &apiErr) && (apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 || apiErr.Code == "LAN_QUEUE_FAILED") {
 		return err
 	}
 	hint := "the result is unknown: the release may have been recorded. This server does not keep upload receipts, so running the command again may record a second release; check `fenfa release list <product>` first"
 	switch {
 	case p != nil && p.path == "":
-		hint = "the result is unknown: the release may have been recorded. Run the command again with the same --idempotency-key: it reports that release if it was recorded and uploads otherwise"
+		hint = "the result is unknown: the release may have been recorded. Run the command again with the same --idempotency-key: the server then answers with that release instead of recording a second one"
 	case p != nil:
 		hint = "the result is unknown: the release may have been recorded. Its request key is saved: run the same command again; it reports that release if it was recorded and uploads otherwise"
 	}

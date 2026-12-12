@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -226,7 +227,12 @@ func TestRerunAfterLostCacheReplyReportsRecordedRelease(t *testing.T) {
 			pkg := h.writePackage("Orbit-1.0.3-arm64.dmg", "package 1.0.3")
 			h.cacheFail = func(string) string { return mode }
 			code, _, stderr := h.upload(pkg)
-			if code == client.ExitOK || !strings.Contains(stderr, "request key is saved") {
+			// The cache's own message says the release was recorded; other failures leave it unknown.
+			want := "request key is saved"
+			if mode == "queue-failed" {
+				want = "LAN_QUEUE_FAILED"
+			}
+			if code == client.ExitOK || !strings.Contains(stderr, want) || (mode == "queue-failed" && strings.Contains(stderr, "unknown")) {
 				t.Fatalf("lost reply: code=%d stderr=%s", code, stderr)
 			}
 			posts := h.postsSoFar()
@@ -345,14 +351,47 @@ func TestUploadWithIdempotencyKey(t *testing.T) {
 	if code != client.ExitOK || first == "" {
 		t.Fatalf("upload: %s", stderr)
 	}
+	// The retry is sent without a lookup, and the server answers with the release it recorded.
 	code, env, stderr = h.upload(pkg, "--idempotency-key", "ci-run-42")
 	id, replayed := uploadedRelease(env)
 	posts := h.postsSoFar()
+	// Local storage: the server replays it from the direct upload start, before any bytes are sent.
 	if code != client.ExitOK || id != first || !replayed || len(posts) != 1 || posts[0].key != "ci-run-42" {
 		t.Fatalf("retry with the same key: code=%d id=%s replayed=%v posts=%+v stderr=%s", code, id, replayed, posts, stderr)
 	}
-	if h.pendingKeys() != 0 {
-		t.Fatal("an explicit key should not be saved")
+	// The same key for another package must not report the first one's release.
+	code, _, stderr = h.upload(h.writePackage("Orbit-1.0.1-arm64.dmg", "other"), "--idempotency-key", "ci-run-42")
+	if code == client.ExitOK || !strings.Contains(stderr, "REQUEST_KEY_REUSED") {
+		t.Fatalf("same key, other package: code=%d stderr=%s", code, stderr)
+	}
+	if h.pendingKeys() != 0 || h.lookups.Load() != 0 || h.count(&store.Release{}, "1 = 1") != 1 {
+		t.Fatal("an explicit key should be neither saved nor looked up, and record one release")
+	}
+}
+
+// The release an earlier run recorded was deleted: the rerun says so and
+// forgets the key, and the next run uploads the package as a new release.
+func TestRerunAfterRecordedReleaseWasDeleted(t *testing.T) {
+	h := newReceiptHarness(t, true)
+	h.vpsFail = func(string) string { return "drop" }
+	pkg := h.writePackage("Orbit-1.0.0-arm64.dmg", "package")
+	if code, _, stderr := h.upload(pkg); code == client.ExitOK {
+		t.Fatalf("lost reply should fail: %s", stderr)
+	}
+	h.vpsFail = nil
+	lost := h.postsSoFar()[0]
+	if err := client.New(h.proxy.URL, "test-admin-token").DeleteRelease(context.Background(), lost.releaseID); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := h.upload(pkg)
+	if code == client.ExitOK || !strings.Contains(stderr, "RELEASE_DELETED") || h.pendingKeys() != 0 || len(h.postsSoFar()) != 1 {
+		t.Fatalf("rerun after delete: code=%d pending=%d stderr=%s", code, h.pendingKeys(), stderr)
+	}
+	code, env, stderr := h.upload(pkg)
+	id, replayed := uploadedRelease(env)
+	posts := h.postsSoFar()
+	if code != client.ExitOK || id == "" || id == lost.releaseID || replayed || len(posts) != 2 || posts[1].key == lost.key {
+		t.Fatalf("upload after delete: code=%d id=%s posts=%+v stderr=%s", code, id, posts, stderr)
 	}
 }
 

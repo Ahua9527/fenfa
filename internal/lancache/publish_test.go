@@ -162,7 +162,8 @@ func TestSyncQueuesLANOnlyReleasesWithoutRecord(t *testing.T) {
 	if !Requeues() {
 		t.Fatal("Requeues() = false after the server listed LAN-only releases")
 	}
-	if len(f.afters) != 2 || f.afters[0] != "" || f.afters[1] != "rel_a0499" {
+	// Listed before and again after the downloads, a page after rel_a0499 each time.
+	if strings.Join(f.afters, ",") != ",rel_a0499,,rel_a0499" {
 		t.Fatalf("pages asked after %q", f.afters)
 	}
 	pending, err := ListPending(dir)
@@ -231,7 +232,9 @@ func TestSyncWithoutLANOnlyList(t *testing.T) {
 }
 
 // R1-2: a lost record is queued again before the sync downloads older builds
-// from S3, which can take long.
+// from S3, which can take long. R2-1: a release published while they download,
+// whose reply was lost too, keeps its file and gets its record, even when the
+// file is more than an hour old by then.
 func TestSyncQueuesBeforeDownloads(t *testing.T) {
 	dir := t.TempDir()
 	build := []byte("signed build")
@@ -258,11 +261,22 @@ func TestSyncQueuesBeforeDownloads(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	pending, _ := ListPending(dir)
+	later := []byte("published while downloading")
+	writeOld(t, filepath.Join(dir, digest(later)), later)
+	f.mu.Lock()
+	f.lanOnly = append(f.lanOnly, LANOnly{ID: "rel_later", SHA256: digest(later), Size: int64(len(later))})
+	f.mu.Unlock()
 	close(release)
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
 	if len(pending) != 1 || pending[0].ReleaseID != "rel_lost" {
 		t.Fatalf("pending while downloading = %+v, want rel_lost", pending)
+	}
+	if !exists(dir, digest(later)) {
+		t.Fatal("file of a release published during the downloads was removed")
+	}
+	if p, err := readPending(filepath.Join(dir, ".pending", "rel_later.json")); err != nil || p.SHA256 != digest(later) {
+		t.Fatalf("record of rel_later: %+v %v", p, err)
 	}
 }

@@ -49,7 +49,7 @@ Caddy 将缓存域名的请求转发到 `127.0.0.1:8081`。如果两者都在 Or
 
 上传完成前，公网安装页把这个版本标为「上传中」，公网下载返回 409。App 检查更新时，只有办公室出口 IP 能查到这个版本。
 
-以下情况命令行改为直传 S3：缓存连不上，变体使用 `FENFA_SIGNING_DIR` 签名，或是 macOS 变体配置了签名策略。macOS 公证需要的 App Store Connect 密钥只留在 VPS。缓存已经开始接收文件后出错时，命令行直接报错、不再改走其他路径，因为缓存可能已经登记了这个版本，此时请先在后台确认，再重新上传。
+以下情况命令行改为直传 S3：缓存连不上，变体使用 `FENFA_SIGNING_DIR` 签名，或是 macOS 变体配置了签名策略；VPS 支持上传回执、而缓存是不转发请求号的旧版本时也不经缓存。macOS 公证需要的 App Store Connect 密钥只留在 VPS。缓存已经开始接收文件后出错时，命令行直接报错、不再改走其他路径，因为缓存可能已经登记了这个版本。VPS 支持上传回执（`upload-config` 里有 `upload_receipts: true`）时，命令行在上传前把这次上传的请求号存在本机配置目录的 `pending-uploads/` 里，确认成功后才删；出错后原样重跑同一条命令即可，它先向 VPS 查这个请求号：已登记就直接报告那个版本，不会再登记一个。CI 可用 `--idempotency-key` 自己指定请求号。VPS 不支持时，请先在后台确认，再重新上传。
 
 在 Runner 上运行 `fenfa doctor` 可以检查能否连上缓存，结果见 `upload.lan_cache` 一行；连不上不算失败，上传会自动跳过缓存。经缓存发布的版本，`fenfa release upload` 和 `fenfa release publish` 的结果带 `lan_only: true`，命令行会提示"办公室已可安装，上传 S3 后公开"；`fenfa release list` 的 STATUS 列显示 `uploading (office only)`，上传完成后变为 `public`。需要绕过缓存时，给上传命令加 `--no-lan-cache`。MCP 的 `fenfa_inspect_product` 同样返回 `lan_only`。
 

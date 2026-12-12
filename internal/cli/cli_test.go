@@ -65,6 +65,13 @@ func TestParseArtifactFlag(t *testing.T) {
 
 func startTestFenfaServer(t *testing.T) (*httptest.Server, string) {
 	t.Helper()
+	ts, workDir, _ := startTestFenfaServerDB(t)
+	return ts, workDir
+}
+
+// startTestFenfaServerDB is startTestFenfaServer that also returns its database.
+func startTestFenfaServerDB(t *testing.T) (*httptest.Server, string, *gorm.DB) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 
 	origWD, err := os.Getwd()
@@ -107,7 +114,7 @@ func startTestFenfaServer(t *testing.T) (*httptest.Server, string) {
 		StorageType:      "local",
 	})
 
-	return ts, workDir
+	return ts, workDir, db
 }
 
 func runCLI(t *testing.T, stdin string, args ...string) (int, map[string]any, string, string) {

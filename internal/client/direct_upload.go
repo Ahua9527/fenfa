@@ -66,17 +66,29 @@ func (c *Client) directUpload(ctx context.Context, req UploadRequest) (*UploadRe
 	if err != nil {
 		return nil, fmt.Errorf("stat file %s: %w", req.FilePath, err)
 	}
-	var start directUploadStart
-	err = c.doJSON(ctx, http.MethodPost, "/admin/api/uploads", nil, map[string]any{
+	body := map[string]any{
 		"variant_id": req.VariantID, "file_name": filepath.Base(req.FilePath), "size": st.Size(), "smart": req.Smart,
 		"version": req.Version, "build": req.Build, "channel": req.Channel, "min_os": req.MinOS, "changelog": req.Changelog,
-	}, &start)
+	}
+	if req.RequestKey != "" {
+		body["request_key"], body["source_sha256"] = req.RequestKey, req.SourceSHA256
+	}
+	// A request key that already has a release gets that release back instead
+	// of an upload to start.
+	var start struct {
+		directUploadStart
+		UploadResult
+	}
+	err = c.doJSON(ctx, http.MethodPost, "/admin/api/uploads", nil, body, &start)
 	var apiErr *APIError
 	if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.Code == "DIRECT_UPLOAD_UNAVAILABLE") {
 		return nil, errDirectUnavailable
 	}
 	if err != nil {
 		return nil, err
+	}
+	if start.Replayed {
+		return &start.UploadResult, nil
 	}
 	up := start.Upload
 	etags, err := c.UploadParts(ctx, f, st.Size(), up.PartSize, len(up.Parts), func(i int) string { return up.Parts[i].URL }, req.OnProgress)

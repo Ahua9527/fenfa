@@ -1,11 +1,58 @@
-<p align="center"><strong>Fenfa</strong> &nbsp;·&nbsp; 自托管应用分发平台 · <a href="README.md">English</a></p>
+<div align="center">
 
-Fenfa（分发）是自托管多平台应用分发平台，支持 iOS、Android、macOS、Windows、Linux。隶属于 [OpenPRX](https://github.com/openprx)。
+# AOTA
 
-- **多平台**：iOS（IPA + UDID 绑定 + OTA 清单）、Android（APK）、macOS、Windows、Linux
-- **管理后台与公开页**：内嵌 React 前端，支持二维码下载页与安装包智能解析
-- **存储与集成**：单文件 SQLite，支持 S3/R2、Apple 开发者 API 与服务端自动签名
-- **自动化**：独立 `fenfa` CLI（`fenfa release publish --json`）、内嵌 Agent Skill、可选 Streamable HTTP MCP（`/mcp`）
+**自托管应用分发平台：支持 iOS、iPadOS、Android、macOS、Windows、Linux，带办公室局域网缓存、服务端签名，以及面向 AI Agent 的 CLI 与 MCP**
+
+<p>
+  <a href="./README.md">English</a> &nbsp;·&nbsp; <strong>简体中文</strong>
+</p>
+
+<p>
+  <img src="https://img.shields.io/badge/Platform-iOS%20%7C%20iPadOS%20%7C%20Android%20%7C%20macOS%20%7C%20Windows%20%7C%20Linux-1C1C1E?style=flat-square" alt="Platforms" />
+  <img src="https://img.shields.io/badge/Go-1.25-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.25" />
+  <img src="https://img.shields.io/badge/React-TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="React + TypeScript" />
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-34C759?style=flat-square" alt="MIT License" /></a>
+</p>
+
+<p>
+  <a href="#aota-新增了什么">新增功能</a> &nbsp;·&nbsp;
+  <a href="#快速开始">快速开始</a> &nbsp;·&nbsp;
+  <a href="#使用说明">使用说明</a> &nbsp;·&nbsp;
+  <a href="#配置与架构">架构</a> &nbsp;·&nbsp;
+  <a href="#致谢与上游">致谢</a>
+</p>
+
+</div>
+
+---
+
+AOTA 是自托管的应用内测分发服务：安装包上传一次，测试人员在手机或电脑上打开二维码下载页即可安装。服务端是单个 Go 程序，内嵌 React 管理后台和下载页，数据存在 SQLite，安装包可放在 S3/R2。在此基础上，AOTA 能在服务端签名，登记新 iOS 设备后自动重签，用局域网缓存为办公室提速，并支持 CI Runner 或 AI Agent 通过 `fenfa` CLI、Agent Skill 或远程 MCP 发布版本。
+
+> [!NOTE]
+> **上游来源**：AOTA 是 **[openprx/fenfa](https://github.com/openprx/fenfa)**（MIT）的二次开发版本，保留了上游的提交历史。程序、CLI（`fenfa`）、环境变量（`FENFA_*`）和 MCP 工具名（`fenfa_*`）沿用上游名称，已有的脚本和配置无需修改。
+
+---
+
+## AOTA 新增了什么
+
+| 方面 | 上游 Fenfa | AOTA |
+| :--- | :--- | :--- |
+| **发布** | 网页上传，使用上传 Token | 独立 `fenfa` CLI（`fenfa release publish --json`）、分片直传 S3、经办公室缓存优先发布 |
+| **Agent 与自动化** | — | Agent Skill（`fenfa skill install`）、远程 Streamable HTTP MCP（`/mcp`）、机器可读的 `fenfa schema` |
+| **权限** | 管理员 Token 和上传 Token | 管理员 Token 加个人 Token：只管自己的产品，可用于 CLI、REST、MCP 和管理后台 |
+| **签名** | 上传前自行签名 | 服务端 iOS Ad Hoc 签名、Android APK 签名、macOS 签名与公证，签名材料加密保存 |
+| **iOS 设备** | UDID 绑定、Apple 开发者 API 登记 | 设备名称、区分 iOS/iPadOS，登记新设备后自动重签最新版本 |
+| **分发** | 直接下载或 S3/R2 | 多个办公室共用局域网缓存、私有 S3 兜底，S3 收到前显示"上传中"，下载页访问控制 |
+| **运维** | — | 钉钉/JSON 更新通知、应用内更新检查接口、按平台保留版本数、定时备份到 S3 |
+
+### 亮点
+
+- **局域网优先发布**：CI Runner 先把安装包交给办公室缓存机，缓存机签名后办公室马上能装，再在后台上传到 S3。S3 收到之前，公网下载页显示"上传中"，更新检查也查不到这个版本。缓存机不可用时，Runner 直接上传到 S3。详见 [`docs/shared-lan-cache.zh-CN.md`](docs/shared-lan-cache.zh-CN.md)。
+- **新设备不用重新上传**：管理员向 Apple 登记测试设备后，AOTA 自动为这些设备重签最新的 iOS 版本；能用办公室缓存机时在缓存机上签，否则在服务端签。
+- **适合 Agent 使用**：CLI 可输出 `--json` 结果，退出码写在 `fenfa schema` 里；Agent Skill 说明发布流程；MCP 可管理产品、平台和版本，删除前须确认。
+
+---
 
 ## 快速开始
 
@@ -30,6 +77,8 @@ fenfa doctor --json
 fenfa release publish --product my-app --product-name "My App" --version 1.4.0 --create-missing --public --json ./dist/*
 fenfa skill install --target agents && fenfa schema
 ```
+
+## 使用说明
 
 ### 个人 Token
 
@@ -94,6 +143,11 @@ fenfa token delete tok_xxx --yes                               # 立即吊销
 - `cmd/server`、`internal/server`、`internal/store`、`internal/web` — Gin 服务端、SQLite/GORM 与内嵌前端
 - `web/front`、`web/admin`、`skills/fenfa` — React/Vite 前端与内嵌 Agent Skill
 
+## 致谢与上游
+
+- **[openprx/fenfa](https://github.com/openprx/fenfa)**：上游 Fenfa 项目，提供多平台上传与解析、下载页、UDID 绑定、Apple 开发者 API 和 S3/R2 存储（[文档](https://docs.openprx.dev/en/fenfa/)）
+- **[zsign](https://github.com/zhlynn/zsign)**、**[apksigner](https://developer.android.com/tools/apksigner)**、**[rcodesign](https://github.com/indygreg/apple-platform-rs)**：服务端镜像内置的签名与公证工具
+
 ## 开源协议
 
-[MIT](LICENSE)
+采用 **[MIT 协议](./LICENSE)**，与上游一致。

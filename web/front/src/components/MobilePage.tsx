@@ -20,9 +20,12 @@ function buildUrl(overrides: Record<string, string | null> = {}, full = false): 
   return full ? url.toString() : `${url.pathname}${url.search}`
 }
 const navigate = (o: Record<string, string | null>) => { window.location.href = buildUrl(o) }
+const initialPhase = (variant: VariantItem, release: ReleaseItem): Phase =>
+  variant.platform !== 'ios' || release.provisioning_profile?.provisions_all_devices ? 'ready'
+    : profileStartedRecently() ? 'profile' : 'unbound'
 
-function StatePage({ data, tablet, topRight, faded, meta, children, footer }: {
-  data: ProductPayload; tablet: boolean; topRight?: ReactNode; faded?: boolean; meta: string; children: ReactNode; footer?: ReactNode
+function StatePage({ data, tablet, topRight, faded, meta, children, footer, overlay }: {
+  data: ProductPayload; tablet: boolean; topRight?: ReactNode; faded?: boolean; meta: string; children: ReactNode; footer?: ReactNode; overlay?: ReactNode
 }) {
   return (
     <div className={joinClasses('m-page', 'state-page', tablet && 'm-page--tablet')}>
@@ -34,6 +37,7 @@ function StatePage({ data, tablet, topRight, faded, meta, children, footer }: {
         {children}
       </main>
       {footer ? <footer className="state-foot">{footer}</footer> : null}
+      {overlay}
     </div>
   )
 }
@@ -43,12 +47,10 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
 }) {
   const [sheet, setSheet] = useState<SheetKind>('')
   const [copied, setCopied] = useState(false)
-  const [phase, setPhase] = useState<Phase>(() =>
-    variant.platform !== 'ios' || release.provisioning_profile?.provisions_all_devices ? 'ready'
-      : profileStartedRecently() ? 'profile' : 'unbound',
-  )
+  const [phase, setPhase] = useState<Phase>(() => initialPhase(variant, release))
   const [started, setStarted] = useState(false)
-  const [progress, setProgress] = useState(false)
+  // The build a manual check runs for, so a check left over from the previous build cannot end the new one's.
+  const [progressFor, setProgressFor] = useState('')
   const [preparedLAN, setPreparedLAN] = useState<string | null>(null)
   const [probingLAN, setProbingLAN] = useState(false)
   const [usedLAN, setUsedLAN] = useState(false)
@@ -56,6 +58,16 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
   const [officeOnly, setOfficeOnly] = useState(false)
   const [deviceName, setDeviceName] = useState('')
   const lanProbe = useRef<AbortController | null>(null)
+  // A re-check that brings a different build starts its install state afresh, while an open
+  // sheet and a typed device name stay. The same build going from uploading to public keeps it all.
+  const build = `${variant.id}:${release.id}`
+  const [shownBuild, setShownBuild] = useState(build)
+  if (shownBuild !== build) {
+    setShownBuild(build)
+    setPhase(initialPhase(variant, release)); setStarted(false)
+    setPreparedLAN(null); setProbingLAN(false); setUsedLAN(false); setOfficeOnly(false)
+  }
+  const progress = progressFor === build
 
   const isIOS = variant.platform === 'ios'
   const isAndroid = variant.platform === 'android'
@@ -65,7 +77,7 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
   const needsReg = isIOS && !release.provisioning_profile?.provisions_all_devices
   const udid = useUdidStatus(needsReg ? variant.id : '', release.id)
   const checkingReg = needsReg && phase === 'unbound' && udid.checking
-  useEffect(() => () => lanProbe.current?.abort(), [])
+  useEffect(() => () => lanProbe.current?.abort(), [build])
 
   useEffect(() => {
     if (!needsReg || expired || webview || phase === 'done' || udid.checking) return
@@ -90,7 +102,11 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
   const canInstall = Boolean(release.actions.ios_install)
   const track = (type: string, href: string) => postEvent(type, variant.id, release.id, { product_id: data.product.id, platform: variant.platform, href, path: window.location.pathname })
   const handleCopy = async (v: string) => { if (await copyText(v)) setCopied(true) }
-  const refreshWithProgress = (delay = 600) => { setProgress(true); void udid.refresh().finally(() => window.setTimeout(() => setProgress(false), delay)) }
+  const refreshWithProgress = (delay = 600) => {
+    const forBuild = build
+    setProgressFor(forBuild)
+    void udid.refresh().finally(() => window.setTimeout(() => setProgressFor((p) => (p === forBuild ? '' : p)), delay))
+  }
 
   function startProfile() {
     markProfileStarted(); setPhase('profile')
@@ -116,6 +132,49 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
       : href
   }
 
+  // Rendered on the state pages too, so a sheet open when a new build arrives stays open.
+  const sheets = sheet === 'history' ? (
+    <Sheet title="历史版本" onClose={() => setSheet('')}>
+      <div className="sheet-list">
+        {variant.releases.map((item) => {
+          const exp = isProfileExpired(item.provisioning_profile), cur = item.id === release.id
+          return (
+            <button key={item.id} type="button" className="sheet-row" onClick={() => { setSheet(''); if (!cur) navigate({ r: item.id, platform: variant.platform }) }}>
+              <span>
+                <span className="sheet-row-title">{item.version}{item.build ? ` · Build ${item.build}` : ''}</span>
+                <span className={joinClasses('sheet-row-sub', exp && 'text-danger')}>{exp ? '签名已过期' : firstLine(item.changelog) || releaseMeta(item)}</span>
+              </span>
+              <span className="release-history-meta sheet-tag">{cur ? <span className="sheet-tag--current">当前</span> : null}<time dateTime={item.created_at}>{formatReleaseTime(item.created_at)}</time></span>
+            </button>
+          )
+        })}
+      </div>
+    </Sheet>
+  ) : sheet === 'platforms' ? (
+    <Sheet title="选择平台" onClose={() => setSheet('')}>
+      <div className="sheet-list">
+        {data.variants.map((other) => {
+          const rel = other.releases.find((i) => i.id === release.id) || other.latest_release || other.releases[0] || null
+          const cur = other.id === variant.id
+          return (
+            <button key={other.id} type="button" className="sheet-row" onClick={() => { setSheet(''); if (!cur) navigate({ platform: other.platform, r: rel?.id || null }) }}>
+              <span>
+                <span className="sheet-row-title">{platformLabel(other.platform)}</span>
+                <span className="sheet-row-sub">{[releaseLabel(rel), archLabel(other.arch), extLabel(other, rel), releaseSize(rel)].filter(Boolean).join(' · ')}</span>
+              </span>
+              <span className={cur ? 'sheet-tag sheet-tag--current' : 'sheet-tag'}>{cur ? '当前' : '›'}</span>
+            </button>
+          )
+        })}
+      </div>
+    </Sheet>
+  ) : sheet === 'share' ? (
+    <Sheet title="分享安装页" onClose={() => setSheet('')}>
+      <div className="qr-wrap">{qr ? <img src={qr} width={172} height={172} alt="安装页二维码" /> : null}</div>
+      <button type="button" className="cta cta--primary" onClick={() => handleCopy(shareUrl)}>{copied ? '已复制链接' : '复制链接'}</button>
+    </Sheet>
+  ) : null
+
   if (webview) {
     return (
       <StatePage data={data} tablet={tablet} meta={releaseMeta(release)} topRight={<span className="safari-cue"><span>点右上角在 Safari 打开</span><Icon name="safari" size={16} /></span>}>
@@ -126,7 +185,7 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
   }
   if (isIOS && !client.ipad && release.device_family === 'ipad') {
     return (
-      <StatePage data={data} tablet={tablet} meta={releaseMeta(release)}>
+      <StatePage data={data} tablet={tablet} meta={releaseMeta(release)} overlay={sheets}>
         <p className="status-line status-line--wait" role="status"><span className="dot" aria-hidden="true" /><span>此应用仅支持 iPad</span></p>
         <button type="button" className={joinClasses('cta', copied ? 'cta--done' : 'cta--primary', 'cta--wide')} onClick={() => handleCopy(shareUrl)}>{copied ? '已复制链接' : '复制链接，到 iPad 上打开'}</button>
       </StatePage>
@@ -136,7 +195,7 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
     const fb = variant.releases.find((i) => !isProfileExpired(i.provisioning_profile)) || variant.releases[0] || null
     const href = fb && fb.id !== latest?.id ? buildUrl({ r: fb.id }) : buildUrl({ r: null })
     return (
-      <StatePage data={data} tablet={tablet} faded meta={releaseMeta(release)} footer={<button type="button" className="foot-link" onClick={() => handleCopy(release.id)}>{copied ? `已复制构建号 ${release.id}` : '复制构建号反馈'}</button>}>
+      <StatePage data={data} tablet={tablet} faded meta={releaseMeta(release)} overlay={sheets} footer={<button type="button" className="foot-link" onClick={() => handleCopy(release.id)}>{copied ? `已复制构建号 ${release.id}` : '复制构建号反馈'}</button>}>
         <p className="status-line status-line--danger" role="alert"><span className="dot" aria-hidden="true" /><span>签名已于 {formatDate(release.provisioning_profile?.expiration_date)} 过期</span></p>
         <a className="cta cta--primary cta--wide" href={href}>{fb?.version ? `前往可用版本 ${fb.version}` : '查看最新版本'}</a>
       </StatePage>
@@ -144,7 +203,7 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
   }
   if (isIOS && phase === 'waiting') {
     return (
-      <StatePage data={data} tablet={tablet} meta={udid.bound ? '已登记 · 等待可用签名' : '当前版本无法直接安装'} footer={<a className="foot-link" href={buildUrl({ r: pinned ? release.id : null, platform: 'ios' })}>返回主安装页</a>}>
+      <StatePage data={data} tablet={tablet} overlay={sheets} meta={udid.bound ? '已登记 · 等待可用签名' : '当前版本无法直接安装'} footer={<a className="foot-link" href={buildUrl({ r: pinned ? release.id : null, platform: 'ios' })}>返回主安装页</a>}>
         <p className="status-line status-line--wait" role="status" aria-live="polite"><span className="dot" aria-hidden="true" /><span>等待新签名包</span></p>
         <button type="button" className="cta cta--primary cta--wide" onClick={() => refreshWithProgress(500)} disabled={progress || udid.checking}>{progress || udid.checking ? '正在检查…' : '重新检查'}</button>
       </StatePage>
@@ -209,7 +268,8 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
         {pinned && firstLine(release.changelog) ? <p className="m-note">{firstLine(release.changelog)}</p> : null}
         {statusText ? <p className={statusClass} role="status" aria-live="polite"><span className="dot" aria-hidden="true" /><span>{statusText}</span></p> : null}
         <div className="m-action-area">
-          {isIOS && phase === 'unbound' && !checkingReg ? (
+          {/* A typed name stays on screen while a newer build is being checked. */}
+          {isIOS && phase === 'unbound' && (!checkingReg || deviceName) ? (
             <input className="gate-input" value={deviceName} onChange={(e) => setDeviceName(e.target.value)} maxLength={64} placeholder="设备名称，如：张三的 iPhone" aria-label="设备名称（选填）" autoComplete="off" />
           ) : null}
           <button type="button" className={ctaClass} onClick={onCta} disabled={probingLAN || checkingReg || (!isAndroid && (phase === 'done' || (phase === 'ready' && !canInstall)))}>
@@ -232,47 +292,7 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
         <button type="button" className="foot-link" onClick={() => setSheet('platforms')}>其他平台</button>
       </nav>
 
-      {sheet === 'history' ? (
-        <Sheet title="历史版本" onClose={() => setSheet('')}>
-          <div className="sheet-list">
-            {variant.releases.map((item) => {
-              const exp = isProfileExpired(item.provisioning_profile), cur = item.id === release.id
-              return (
-                <button key={item.id} type="button" className="sheet-row" onClick={() => { setSheet(''); if (!cur) navigate({ r: item.id, platform: variant.platform }) }}>
-                  <span>
-                    <span className="sheet-row-title">{item.version}{item.build ? ` · Build ${item.build}` : ''}</span>
-                    <span className={joinClasses('sheet-row-sub', exp && 'text-danger')}>{exp ? '签名已过期' : firstLine(item.changelog) || releaseMeta(item)}</span>
-                  </span>
-                  <span className="release-history-meta sheet-tag">{cur ? <span className="sheet-tag--current">当前</span> : null}<time dateTime={item.created_at}>{formatReleaseTime(item.created_at)}</time></span>
-                </button>
-              )
-            })}
-          </div>
-        </Sheet>
-      ) : sheet === 'platforms' ? (
-        <Sheet title="选择平台" onClose={() => setSheet('')}>
-          <div className="sheet-list">
-            {data.variants.map((other) => {
-              const rel = other.releases.find((i) => i.id === release.id) || other.latest_release || other.releases[0] || null
-              const cur = other.id === variant.id
-              return (
-                <button key={other.id} type="button" className="sheet-row" onClick={() => { setSheet(''); if (!cur) navigate({ platform: other.platform, r: rel?.id || null }) }}>
-                  <span>
-                    <span className="sheet-row-title">{platformLabel(other.platform)}</span>
-                    <span className="sheet-row-sub">{[releaseLabel(rel), archLabel(other.arch), extLabel(other, rel), releaseSize(rel)].filter(Boolean).join(' · ')}</span>
-                  </span>
-                  <span className={cur ? 'sheet-tag sheet-tag--current' : 'sheet-tag'}>{cur ? '当前' : '›'}</span>
-                </button>
-              )
-            })}
-          </div>
-        </Sheet>
-      ) : sheet === 'share' ? (
-        <Sheet title="分享安装页" onClose={() => setSheet('')}>
-          <div className="qr-wrap">{qr ? <img src={qr} width={172} height={172} alt="安装页二维码" /> : null}</div>
-          <button type="button" className="cta cta--primary" onClick={() => handleCopy(shareUrl)}>{copied ? '已复制链接' : '复制链接'}</button>
-        </Sheet>
-      ) : null}
+      {sheets}
     </div>
   )
 }

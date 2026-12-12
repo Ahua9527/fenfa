@@ -5,7 +5,7 @@ import {
   copyText, createShareLink, createVariant, deleteProduct, deleteProductWebhook, deleteRelease, deleteShareLink, deleteVariant, getProduct, getProductWebhook,
   getVariantSigning, listShareLinks, parseApp, saveProductWebhook, testProductWebhook, updateProduct, updateVariant, uploadRelease, type UploadResponse,
 } from '../lib/api'
-import { firstLine, formatBytes, formatDateTime, isProfileExpired, joinClasses, platformLabel, releaseLabel } from '../lib/format'
+import { firstLine, formatBytes, formatDateTime, isProfileExpired, joinClasses, parsedMinOSLabel, platformLabel, releaseLabel } from '../lib/format'
 import { navigate } from '../lib/router'
 import { canSignPlatform, SigningModal } from './Signing'
 import type { AccessMode, AdminVariant, Platform, ProductDetail, ProductWebhook, ShareLink, WebhookKind } from '../types'
@@ -388,7 +388,8 @@ function PublishPanel({ product, variants, initialVariant, onCancel, onPublished
       if (p.version_name || p.version) setVersion(p.version_name || p.version || '')
       const b = p.version_code ?? p.build; if (b !== undefined && b !== '') setBuild(String(b))
       const det = p.bundle_id || p.package_name || p.app_name || ''
-      if (det) setParseNote(`已解析 ${det}${p.min_os ? ` · 最低 ${p.min_os}` : ''}`)
+      const minOS = parsedMinOSLabel(p.min_os || p.min_sdk)
+      if (det) setParseNote(`已解析 ${det}${minOS ? ` · 最低 ${minOS}` : ''}`)
     } catch { setParseNote('未能自动解析，请手动填写版本与 Build') } finally { setParsing(false) }
   }
   async function submit(e: FormEvent) {

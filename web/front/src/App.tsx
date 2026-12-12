@@ -53,6 +53,28 @@ export function App() {
     return () => ac.abort()
   }, [key, shareToken, unlocks])
 
+  // While a build is still uploading to S3, re-check now and then so an open page turns
+  // installable by itself. Backs off to once a minute and pauses in a background tab.
+  const uploading = Boolean(data?.variants.some((v) => v.releases.some((r) => r.uploading)))
+  useEffect(() => {
+    if (!uploading) return
+    const ac = new AbortController()
+    let timer = 0, delay = 10_000, busy = false
+    const later = () => { timer = window.setTimeout(check, delay); delay = Math.min(delay * 2, 60_000) }
+    async function check() {
+      window.clearTimeout(timer)
+      if (busy || document.hidden) return
+      busy = true
+      try { setData(await fetchProduct(key, ac.signal)) } catch { /* keep the page as is and try again later */ }
+      busy = false
+      if (!ac.signal.aborted) later()
+    }
+    const onVisible = () => { if (!document.hidden) void check() }
+    document.addEventListener('visibilitychange', onVisible)
+    later()
+    return () => { ac.abort(); window.clearTimeout(timer); document.removeEventListener('visibilitychange', onVisible) }
+  }, [key, uploading])
+
   if (loading) return <div className="state-panel"><div className="spinner" aria-hidden="true" /><p>正在打开安装页…</p></div>
   if (gate) return <AccessGate productKey={key} product={gate.product} mode={gate.mode} shareInvalid={shareInvalid} onUnlocked={() => setUnlocks((n) => n + 1)} />
   if (error || !data) {
@@ -80,5 +102,7 @@ export function App() {
   }
 
   const pinned = Boolean(releaseParam && releaseParam === release.id && latest && release.id !== latest.id)
-  return <MobilePage data={data} variant={mobileVariant} release={release} latest={latest} pinned={pinned} client={client} />
+  // Keyed by build: a re-check that brings a newer build starts its install state afresh,
+  // while the same build going from uploading to public keeps it.
+  return <MobilePage key={`${mobileVariant.id}:${release.id}`} data={data} variant={mobileVariant} release={release} latest={latest} pinned={pinned} client={client} />
 }

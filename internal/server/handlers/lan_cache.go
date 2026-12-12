@@ -23,7 +23,8 @@ import (
 const s3DownloadTTL = 15 * time.Minute
 const lanTicketTTL = 5 * time.Minute
 
-func privateS3Client(settings store.SystemSettings) (*s3client.Client, error) {
+// privateS3Client is a variable so tests can use a local S3 without HTTPS.
+var privateS3Client = func(settings store.SystemSettings) (*s3client.Client, error) {
 	u, err := url.Parse(settings.S3Endpoint)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
 		settings.S3Bucket == "" || settings.S3AccessKey == "" || settings.S3SecretKey == "" {

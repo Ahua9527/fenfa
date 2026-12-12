@@ -28,7 +28,9 @@ import (
 // as before.
 
 // uploadRequest is what a client asked for, as it sent it: the key, the
-// SHA-256 of the package before signing, and the release fields.
+// SHA-256 of the package before signing, and the release fields. The
+// fingerprint hashes its JSON without the key, so renaming or reordering a
+// field changes every stored fingerprint; add new fields with omitempty.
 type uploadRequest struct {
 	RequestKey   string `json:"request_key"`
 	SourceSHA256 string `json:"source_sha256"`

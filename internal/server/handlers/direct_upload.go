@@ -329,6 +329,10 @@ func runDirectUpload(ctx context.Context, db *gorm.DB, cfg *config.Config, cloud
 	if err != nil {
 		return &uploadFailure{http.StatusBadRequest, "BAD_REQUEST", err.Error()}
 	}
+	receipt, err := directUploadReceipt(s)
+	if err != nil {
+		return &uploadFailure{http.StatusBadRequest, "BAD_REQUEST", err.Error()}
+	}
 	ext := detectFileExt(s.FileName)
 	appDir := filepath.Join("uploads", s.ProductID, s.VariantID, s.ReleaseID)
 	if err := os.MkdirAll(appDir, 0o755); err != nil {
@@ -348,7 +352,7 @@ func runDirectUpload(ctx context.Context, db *gorm.DB, cfg *config.Config, cloud
 	if preSize != s.SizeBytes {
 		return &uploadFailure{http.StatusBadRequest, "SIZE_MISMATCH", "the uploaded file does not match the declared size"}
 	}
-	if s.SourceSHA256 != "" && preHash != s.SourceSHA256 {
+	if receipt != nil && preHash != receipt.SourceSHA256 {
 		return &uploadFailure{http.StatusBadRequest, "SOURCE_SHA256_MISMATCH", "the uploaded file does not match source_sha256"}
 	}
 	if requiresZipMagic(ext) && !hasZipMagicFile(destPath) {
@@ -366,9 +370,7 @@ func runDirectUpload(ctx context.Context, db *gorm.DB, cfg *config.Config, cloud
 		}
 		p = smartUploadParams(target, fields, parsed)
 	}
-	if p.Receipt, err = directUploadReceipt(s); err != nil {
-		return &uploadFailure{http.StatusBadRequest, "BAD_REQUEST", err.Error()}
-	}
+	p.Receipt = receipt
 	release := newUploadRelease(p, s.ReleaseID, ext)
 	release.FileName = s.FileName
 	var fail *uploadFailure

@@ -297,9 +297,11 @@ func LANResignFinish(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 				}
 			}
 			updates["storage_path"] = "s3://" + req.Key
-		} else if db.Where("id = ? AND lan_only", rel.ID).First(&store.Release{}).Error != nil {
-			err = errors.New("the release left LAN-only status while it was re-signed")
 		}
+		// Without a key the build was LAN-only at start; if it is public by
+		// now, S3 has the old file, the update below fails and the server
+		// re-signs from S3 (see finishLANResign).
+		rel.LANOnly = req.Key == ""
 		if err == nil {
 			err = saveResignedRelease(db, rel, updates, parseProvisioningProfileToStore(rel.ID, req.Profile), func() error { return nil })
 		}

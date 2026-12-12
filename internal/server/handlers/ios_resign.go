@@ -224,7 +224,8 @@ func saveResignedRelease(db *gorm.DB, rel store.Release, updates map[string]any,
 		defer dc.writeMu.Unlock()
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
-		res := tx.Model(&store.Release{}).Where("id = ? AND sha256 = ? AND storage_path = ?", rel.ID, rel.SHA256, rel.StoragePath).Updates(updates)
+		// lan_only too: a LAN-only build made public meanwhile has the old file in S3.
+		res := tx.Model(&store.Release{}).Where("id = ? AND sha256 = ? AND storage_path = ? AND lan_only = ?", rel.ID, rel.SHA256, rel.StoragePath, rel.LANOnly).Updates(updates)
 		if res.Error != nil {
 			return res.Error
 		}

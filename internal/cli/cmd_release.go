@@ -46,8 +46,10 @@ type ManifestArtifact struct {
 
 type releaseMetaFlags struct {
 	product, version, channel, minOS, changelog, changelogFile string
-	build                                                      int64
-	createMissing, noSmart, dryRun, noLANCache                 bool
+	// idempotencyKey replaces the request key the CLI makes for each upload.
+	idempotencyKey                             optionalStringFlag
+	build                                      int64
+	createMissing, noSmart, dryRun, noLANCache bool
 }
 
 func bindReleaseMetaFlags(fs *flag.FlagSet, m *releaseMetaFlags) {
@@ -62,6 +64,7 @@ func bindReleaseMetaFlags(fs *flag.FlagSet, m *releaseMetaFlags) {
 	fs.BoolVar(&m.noSmart, "no-smart", false, "")
 	fs.BoolVar(&m.dryRun, "dry-run", false, "")
 	fs.BoolVar(&m.noLANCache, "no-lan-cache", false, "")
+	fs.Var(&m.idempotencyKey, "idempotency-key", "")
 }
 
 func (a *App) runRelease(ctx context.Context, args []string) error {
@@ -278,6 +281,9 @@ func (a *App) runReleaseUpload(ctx context.Context, args []string) error {
 	if len(pos) != 1 {
 		return &UsageError{Code: "INVALID_ARGS", Message: "usage: fenfa release upload <file> (--variant <id> | --product <id|slug>) [flags]"}
 	}
+	if err := validRequestKey(meta.idempotencyKey, 128); err != nil {
+		return err
+	}
 	if _, err := os.Stat(pos[0]); err != nil {
 		return &UsageError{Code: "FILE_NOT_FOUND", Message: err.Error()}
 	}
@@ -295,9 +301,16 @@ func (a *App) runReleaseUpload(ctx context.Context, args []string) error {
 	if targetVID == "" && prodRef == "" {
 		return &UsageError{Code: "MISSING_TARGET", Message: "specify either --variant <variant-id> or --product <id|slug>"}
 	}
-	c, _, err := a.newClient(true)
+	c, conf, err := a.newClient(true)
 	if err != nil {
 		return err
+	}
+	var keys *uploadKeys
+	if !meta.dryRun {
+		// Before creating anything, so a server that cannot honor --idempotency-key changes nothing.
+		if keys, err = newUploadKeys(ctx, c, conf, meta.idempotencyKey); err != nil {
+			return err
+		}
 	}
 	productCreated, variantCreated := false, false
 	if targetVID == "" {
@@ -335,16 +348,23 @@ func (a *App) runReleaseUpload(ctx context.Context, args []string) error {
 		return a.outputUploadDryRun(spec, prodRef, "existing", targetVID)
 	}
 	smart := useSmartUpload(meta.noSmart, spec)
-	res, err := c.Upload(ctx, client.UploadRequest{
+	req := client.UploadRequest{
 		VariantID: targetVID, FilePath: pos[0], Version: spec.Version, Build: spec.Build,
 		Channel: spec.Channel, MinOS: spec.MinOS, Changelog: spec.Changelog, Smart: smart, NoLANCache: meta.noLANCache, OnProgress: a.progressPrinter(spec.FileName),
-	})
+	}
+	res, pending, err := keys.prepare(ctx, &req, meta.idempotencyKey.value)
 	if err != nil {
 		return err
 	}
-	a.finishProgress()
+	if res == nil {
+		if res, err = c.Upload(ctx, req); err != nil {
+			return uploadFailed(err, pending)
+		}
+		a.finishProgress()
+	}
+	a.confirmUploads(pending)
 	if a.Global.JSON {
-		a.writeJSON(map[string]any{"product_created": productCreated, "variant_created": variantCreated, "smart_upload": smart, "app": res.App, "release": res.Release, "urls": res.URLs})
+		a.writeJSON(map[string]any{"product_created": productCreated, "variant_created": variantCreated, "smart_upload": smart, "replayed": res.Replayed, "app": res.App, "release": res.Release, "urls": res.URLs})
 		return nil
 	}
 	fmt.Fprintf(a.Stdout, "Uploaded %s -> release %s (%s build %d)\nPage URL:     %s\nRelease URL:  %s\nDownload URL: %s\n",
@@ -352,10 +372,26 @@ func (a *App) runReleaseUpload(ctx context.Context, args []string) error {
 	if res.URLs.IOSInstall != "" && res.App.Platform == "ios" {
 		fmt.Fprintf(a.Stdout, "iOS Install:  %s\n", res.URLs.IOSInstall)
 	}
+	if res.Replayed {
+		fmt.Fprintln(a.Stdout, replayedNote)
+	}
 	if res.Release.LANOnly {
 		fmt.Fprintln(a.Stdout, lanOnlyNote)
 	}
 	return nil
+}
+
+const replayedNote = "An earlier attempt of this upload had already recorded this release; no new release was created."
+
+// confirmUploads forgets the saved request keys of confirmed uploads. A key
+// that cannot be removed only makes a later upload of the same package report
+// this release again, so it is a warning.
+func (a *App) confirmUploads(pending ...*pendingUpload) {
+	for _, p := range pending {
+		if err := p.done(); err != nil {
+			fmt.Fprintf(a.Stderr, "warning: %v; delete %s before uploading this package again\n", err, p.path)
+		}
+	}
 }
 
 const lanOnlyNote = "Published through the office cache: office networks can install it now; it becomes public when the cache finishes uploading it to S3. Do not upload it again."
@@ -460,6 +496,9 @@ func (a *App) runReleasePublish(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := validRequestKey(meta.idempotencyKey, 128-publishKeySuffixLen); err != nil {
+		return err
+	}
 
 	var manifest *ReleaseManifest
 	manifestBase := ""
@@ -556,6 +595,10 @@ func (a *App) runReleasePublish(ctx context.Context, args []string) error {
 		return a.emitTable(map[string]any{"dry_run": true, "product": effProd, "product_action": productAction, "will_publish_product": effPublic, "items": planItems}, "", "FILE\tPLATFORM\tARCH\tTYPE\tVERSION\tVARIANT\tSMART", rows, "%s\t%s\t%s\t%s\t%s\t%s\t%v")
 	}
 
+	keys, err := newUploadKeys(ctx, c, res, meta.idempotencyKey)
+	if err != nil {
+		return err
+	}
 	productCreated := false
 	var product client.ProductSummary
 	if !productExists {
@@ -589,6 +632,7 @@ func (a *App) runReleasePublish(ctx context.Context, args []string) error {
 		ReleaseURL     string `json:"release_url,omitempty"`
 		IOSInstallURL  string `json:"ios_install_url,omitempty"`
 		LANOnly        bool   `json:"lan_only,omitempty"`
+		Replayed       bool   `json:"replayed,omitempty"`
 	}
 	results := make([]publishItemResult, len(planItems))
 	for i, it := range planItems {
@@ -605,37 +649,64 @@ func (a *App) runReleasePublish(ctx context.Context, args []string) error {
 		}
 	}
 
-	sem := make(chan struct{}, 4)
-	var wg sync.WaitGroup
+	// Request keys stay saved until the whole command is confirmed, so that
+	// running it again reports the uploads that went through instead of
+	// uploading them again. They are taken one artifact at a time, so an
+	// artifact listed twice gets one key, and the server one release.
+	pending := make([]*pendingUpload, len(planItems))
+	reqs := make([]client.UploadRequest, len(planItems))
+	recorded := make([]*client.UploadResult, len(planItems))
 	for i, it := range planItems {
 		if results[i].VariantID == "" {
 			continue
 		}
+		reqs[i] = client.UploadRequest{
+			VariantID: results[i].VariantID, FilePath: it.Spec.FilePath, Version: it.Spec.Version, Build: it.Spec.Build,
+			Channel: it.Spec.Channel, MinOS: it.Spec.MinOS, Changelog: it.Spec.Changelog, Smart: it.SmartUpload, NoLANCache: meta.noLANCache,
+		}
+		key := ""
+		if meta.idempotencyKey.set {
+			key = publishKey(meta.idempotencyKey.value, it.Spec.FilePath)
+		}
+		var err error
+		if recorded[i], pending[i], err = keys.prepare(ctx, &reqs[i], key); err != nil {
+			results[i].Error = err.Error()
+		}
+	}
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, it := range planItems {
+		if results[i].VariantID == "" || results[i].Error != "" {
+			continue
+		}
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(idx int, item plannedItem, vid string) {
+		go func(idx int, item plannedItem) {
 			defer func() { <-sem; wg.Done() }()
-			var prog func(int64, int64)
-			if len(planItems) == 1 {
-				prog = a.progressPrinter(item.Spec.FileName)
-			}
-			up, upErr := c.Upload(ctx, client.UploadRequest{
-				VariantID: vid, FilePath: item.Spec.FilePath, Version: item.Spec.Version, Build: item.Spec.Build,
-				Channel: item.Spec.Channel, MinOS: item.Spec.MinOS, Changelog: item.Spec.Changelog, Smart: item.SmartUpload, NoLANCache: meta.noLANCache, OnProgress: prog,
-			})
-			if prog != nil {
-				a.finishProgress()
+			up := recorded[idx]
+			var upErr error
+			if up == nil {
+				req := reqs[idx]
+				if len(planItems) == 1 {
+					req.OnProgress = a.progressPrinter(item.Spec.FileName)
+				}
+				if up, upErr = c.Upload(ctx, req); upErr != nil {
+					upErr = uploadFailed(upErr, pending[idx])
+				}
+				if req.OnProgress != nil {
+					a.finishProgress()
+				}
 			}
 			if upErr != nil {
 				results[idx].Error = upErr.Error()
 				return
 			}
 			results[idx].Success, results[idx].ReleaseID, results[idx].Version, results[idx].Build = true, up.Release.ID, up.Release.Version, up.Release.Build
-			results[idx].DownloadURL, results[idx].ReleaseURL, results[idx].LANOnly = up.URLs.Download, up.URLs.ReleasePage, up.Release.LANOnly
+			results[idx].DownloadURL, results[idx].ReleaseURL, results[idx].LANOnly, results[idx].Replayed = up.URLs.Download, up.URLs.ReleasePage, up.Release.LANOnly, up.Replayed
 			if item.Spec.Platform == "ios" {
 				results[idx].IOSInstallURL = up.URLs.IOSInstall
 			}
-		}(i, it, results[i].VariantID)
+		}(i, it)
 	}
 	wg.Wait()
 
@@ -651,10 +722,17 @@ func (a *App) runReleasePublish(ctx context.Context, args []string) error {
 	if effPublic && failed == 0 && !product.Published {
 		pub := true
 		if updated, err := c.UpdateProduct(ctx, product.ID, client.ProductUpdateInput{Published: &pub}); err != nil {
-			publishErr = &PartialError{Code: "PRODUCT_PUBLISH_FAILED", Message: fmt.Sprintf("all artifacts uploaded, but publication could not be confirmed: %v; retry only `fenfa product publish %s`", err, product.ID)}
+			retry := fmt.Sprintf("retry only `fenfa product publish %s`", product.ID)
+			if keys.receipts {
+				retry = "run the same command again: it reports the uploaded artifacts without uploading them again, then publishes the product"
+			}
+			publishErr = &PartialError{Code: "PRODUCT_PUBLISH_FAILED", Message: fmt.Sprintf("all artifacts uploaded, but publication could not be confirmed: %v; %s", err, retry)}
 		} else {
 			product = *updated
 		}
+	}
+	if failed == 0 && publishErr == nil {
+		a.confirmUploads(pending...)
 	}
 	pageURL := res.Server + "/products/" + product.Slug
 	summary := map[string]any{"product": product, "product_created": productCreated, "product_published": product.Published, "page_url": pageURL, "total": len(results), "succeeded": succeeded, "failed": failed, "results": results}

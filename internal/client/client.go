@@ -285,12 +285,13 @@ var errLANUnavailable = errors.New("LAN publish unavailable")
 // lanUpload sends the package to the office cache, which signs it, makes it
 // available in the office at once and uploads it to S3 afterwards. Once the
 // upload has started, errors are final: the cache may already have published it.
+// An upload with a request key skips a cache that does not pass keys on.
 func (c *Client) lanUpload(ctx context.Context, req UploadRequest) (*UploadResult, error) {
 	if req.NoLANCache || c.UploadURL != "" || c.BaseURL == "" {
 		return nil, errLANUnavailable
 	}
-	origin, hc, err := c.LANCache(ctx)
-	if origin == "" || err != nil {
+	origin, hc, passesKeys, err := c.LANCache(ctx)
+	if origin == "" || err != nil || (req.RequestKey != "" && !passesKeys) {
 		return nil, errLANUnavailable
 	}
 	lan := *c
@@ -308,13 +309,14 @@ func (c *Client) lanUpload(ctx context.Context, req UploadRequest) (*UploadResul
 }
 
 // LANCache returns the office cache the server names, or "" when it names
-// none, and an HTTP client for it. err is set when this machine cannot reach it,
-// or when it answers with a server error, as a reverse proxy does (502) while
-// the cache behind it is down.
-func (c *Client) LANCache(ctx context.Context) (string, *http.Client, error) {
+// none, an HTTP client for it, and whether it passes request keys on to the
+// server. err is set when this machine cannot reach it, or when it answers
+// with a server error, as a reverse proxy does (502) while the cache behind it
+// is down.
+func (c *Client) LANCache(ctx context.Context) (string, *http.Client, bool, error) {
 	cfg, err := c.UploadConfig(ctx)
 	if err != nil || cfg.LANCacheOrigin == "" {
-		return "", nil, err
+		return "", nil, false, err
 	}
 	origin := NormalizeServerURL(cfg.LANCacheOrigin)
 	hc := &http.Client{Transport: &http.Transport{
@@ -322,17 +324,19 @@ func (c *Client) LANCache(ctx context.Context) (string, *http.Client, error) {
 	}}
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	passesKeys := false
 	probe, err := http.NewRequestWithContext(probeCtx, http.MethodHead, origin, nil)
 	if err == nil {
 		var resp *http.Response
 		if resp, err = hc.Do(probe); err == nil {
 			resp.Body.Close()
+			passesKeys = resp.Header.Get("X-Fenfa-Upload-Receipts") == "1"
 			if resp.StatusCode >= 500 {
 				err = fmt.Errorf("HEAD %s answered %s", origin, resp.Status)
 			}
 		}
 	}
-	return origin, hc, err
+	return origin, hc, passesKeys, err
 }
 
 func uploadPath(req UploadRequest) string {
@@ -352,7 +356,24 @@ func uploadFields(req UploadRequest) map[string]string {
 	if req.Build > 0 {
 		fields["build"] = strconv.FormatInt(req.Build, 10)
 	}
+	if req.RequestKey != "" {
+		fields["request_key"], fields["source_sha256"] = req.RequestKey, req.SourceSHA256
+	}
 	return fields
+}
+
+// UploadReceipt returns the release recorded for an upload's request key. It
+// fails with 404 when the server recorded none, so the upload may be sent again
+// with the same key, and with 410 when that release has been deleted since.
+func (c *Client) UploadReceipt(ctx context.Context, variantID, requestKey string) (*UploadResult, error) {
+	var w struct {
+		Result UploadResult `json:"result"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/admin/api/upload-receipts", buildQuery("variant_id", variantID, "request_key", requestKey), nil, &w); err != nil {
+		return nil, err
+	}
+	w.Result.Replayed = true
+	return &w.Result, nil
 }
 
 // uploadBase picks where file uploads go: the explicit upload URL, else the

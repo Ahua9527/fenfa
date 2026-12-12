@@ -52,6 +52,9 @@ type UploadConfigData struct {
 	UploadDomain string `json:"upload_domain,omitempty"`
 	// LANCacheOrigin is the office cache that can publish packages first.
 	LANCacheOrigin string `json:"lan_cache_origin,omitempty"`
+	// UploadReceipts means uploads take a request key and the server can tell
+	// whether one was recorded (UploadReceipt).
+	UploadReceipts bool `json:"upload_receipts,omitempty"`
 }
 
 type ProductSummary struct {
@@ -166,6 +169,11 @@ type UploadRequest struct {
 	Build                                                   int64
 	Smart, NoLANCache                                       bool // NoLANCache skips the office cache
 	OnProgress                                              func(sent, total int64)
+	// RequestKey names this upload, so that the server records one release
+	// however often and by whichever path it is retried; SourceSHA256 is the
+	// package's lowercase hex SHA-256. Send them only to a server whose
+	// UploadConfigData has UploadReceipts.
+	RequestKey, SourceSHA256 string
 }
 
 type UploadResult struct {
@@ -193,6 +201,9 @@ type UploadResult struct {
 		IOSManifest string `json:"ios_manifest,omitempty"`
 		IOSInstall  string `json:"ios_install,omitempty"`
 	} `json:"urls"`
+	// Replayed means an earlier attempt with the same request key recorded
+	// this release; this one recorded nothing.
+	Replayed bool `json:"replayed,omitempty"`
 }
 
 type IOSDevice struct {

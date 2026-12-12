@@ -65,6 +65,13 @@ func TestParseArtifactFlag(t *testing.T) {
 
 func startTestFenfaServer(t *testing.T) (*httptest.Server, string) {
 	t.Helper()
+	ts, workDir, _ := startTestFenfaServerDB(t)
+	return ts, workDir
+}
+
+// startTestFenfaServerDB is startTestFenfaServer that also returns its database.
+func startTestFenfaServerDB(t *testing.T) (*httptest.Server, string, *gorm.DB) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 
 	origWD, err := os.Getwd()
@@ -84,6 +91,13 @@ func startTestFenfaServer(t *testing.T) (*httptest.Server, string) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
+	// One connection, as store.OpenDB uses: with several, concurrent uploads
+	// in a shared-cache memory database fail with "database table is locked".
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
 	if err := store.AutoMigrate(db); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -107,7 +121,7 @@ func startTestFenfaServer(t *testing.T) (*httptest.Server, string) {
 		StorageType:      "local",
 	})
 
-	return ts, workDir
+	return ts, workDir, db
 }
 
 func runCLI(t *testing.T, stdin string, args ...string) (int, map[string]any, string, string) {
@@ -168,7 +182,8 @@ func TestReleasePublishReportsFailedVisibilityUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	code, receipt, _, stderr := runCLI(t, "", "release", "publish", "--product", "orbit", "--create-missing", "--public", artifact, "--json")
+	publish := []string{"release", "publish", "--product", "orbit", "--create-missing", "--public", artifact, "--json"}
+	code, receipt, _, stderr := runCLI(t, "", publish...)
 	if code != client.ExitPartial || receipt["ok"] != false || !strings.Contains(stderr, "PRODUCT_PUBLISH_FAILED") {
 		t.Fatalf("expected publication failure, got code=%d receipt=%v stderr=%s", code, receipt, stderr)
 	}
@@ -176,13 +191,19 @@ func TestReleasePublishReportsFailedVisibilityUpdate(t *testing.T) {
 	item := data["results"].([]any)[0].(map[string]any)
 	releaseID, _ := item["release_id"].(string)
 	productID := data["product"].(map[string]any)["id"].(string)
-	if data["product_published"] != false || item["success"] != true || releaseID == "" || !strings.Contains(stderr, "fenfa product publish "+productID) {
+	// The server keeps upload receipts: the request keys stay saved until the
+	// product is published, so the same command can simply run again.
+	if data["product_published"] != false || item["success"] != true || releaseID == "" || !strings.Contains(stderr, "run the same command again") {
 		t.Fatalf("missing upload receipt or retry command: %v, %s", data, stderr)
 	}
 
-	code, _, _, stderr = runCLI(t, "", "product", "publish", productID, "--json")
+	code, receipt, _, stderr = runCLI(t, "", publish...)
 	if code != client.ExitOK {
 		t.Fatalf("retry publication: %s", stderr)
+	}
+	item = receipt["data"].(map[string]any)["results"].([]any)[0].(map[string]any)
+	if item["release_id"] != releaseID || item["replayed"] != true {
+		t.Fatalf("rerun should report the uploaded release without uploading it again: %v", item)
 	}
 	detail, err := client.New(proxy.URL, "test-admin-token").GetProduct(context.Background(), productID)
 	if err != nil {

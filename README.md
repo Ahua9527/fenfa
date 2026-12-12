@@ -1,11 +1,58 @@
-<p align="center"><strong>Fenfa</strong> &nbsp;·&nbsp; Self-hosted app distribution platform · <a href="README.zh-CN.md">中文文档</a></p>
+<div align="center">
 
-Fenfa (分发) is a self-hosted multi-platform distribution platform for iOS, Android, macOS, Windows, and Linux apps. Part of [OpenPRX](https://github.com/openprx).
+# AOTA
 
-- **Multi-platform**: iOS (IPA + UDID binding + OTA manifest), Android (APK), macOS, Windows, Linux
-- **Admin & Public UI**: Embedded React apps (no external runtime), QR install pages, smart package parsing
-- **Storage & Integrations**: SQLite (zero external DB), optional S3/R2 storage, Apple Developer API, server-side signing
-- **Automation**: Standalone `fenfa` CLI (`fenfa release publish --json`), embedded Agent Skill, optional Streamable HTTP MCP (`/mcp`)
+**Self-hosted app distribution for iOS, iPadOS, Android, macOS, Windows & Linux — with an office LAN cache, server-side signing, and a CLI/MCP built for agents**
+
+<p>
+  <strong>English</strong> &nbsp;·&nbsp; <a href="./README.zh-CN.md">简体中文</a>
+</p>
+
+<p>
+  <img src="https://img.shields.io/badge/Platform-iOS%20%7C%20iPadOS%20%7C%20Android%20%7C%20macOS%20%7C%20Windows%20%7C%20Linux-1C1C1E?style=flat-square" alt="Platforms" />
+  <img src="https://img.shields.io/badge/Go-1.25-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.25" />
+  <img src="https://img.shields.io/badge/React-TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="React + TypeScript" />
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-34C759?style=flat-square" alt="MIT License" /></a>
+</p>
+
+<p>
+  <a href="#what-aota-adds">What AOTA Adds</a> &nbsp;·&nbsp;
+  <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
+  <a href="#guides">Guides</a> &nbsp;·&nbsp;
+  <a href="#configuration--architecture">Architecture</a> &nbsp;·&nbsp;
+  <a href="#credits--upstream-lineage">Credits</a>
+</p>
+
+</div>
+
+---
+
+AOTA is a self-hosted over-the-air distribution server: upload a build once, and testers install it from a QR-code page on their phone or computer. It is a single Go binary with an embedded React admin console and install page, SQLite for data, and optional S3/R2 for packages. On top of that, AOTA signs builds on the server, registers new iOS devices and re-signs for them automatically, serves an office from a LAN cache, and lets a CI runner or an AI agent publish through the `fenfa` CLI, an Agent Skill, or remote MCP.
+
+> [!NOTE]
+> **Upstream Lineage**: AOTA is a secondary development of **[openprx/fenfa](https://github.com/openprx/fenfa)** (MIT). The upstream history is preserved. The binaries, CLI (`fenfa`), environment variables (`FENFA_*`), and MCP tool names (`fenfa_*`) keep the upstream names, so existing scripts and configs still work.
+
+---
+
+## What AOTA Adds
+
+| Area | Upstream Fenfa | AOTA |
+| :--- | :--- | :--- |
+| **Publishing** | Web upload with upload tokens | Standalone `fenfa` CLI (`fenfa release publish --json`), multipart uploads straight to S3, and LAN-first publishing through the office cache |
+| **Agents & automation** | — | Agent Skill (`fenfa skill install`), remote Streamable HTTP MCP (`/mcp`), machine-readable `fenfa schema` |
+| **Access** | Admin and upload tokens | Admin tokens plus per-person tokens scoped to their own products, usable in the CLI, REST, MCP, and admin console |
+| **Signing** | Manual signing before upload | Server-side iOS Ad Hoc signing, Android APK signing, macOS signing and notarization, with signing secrets encrypted at rest |
+| **iOS devices** | UDID binding and Apple Developer API registration | Device names, iOS/iPadOS labels, and automatic re-signing of the newest build when new devices are registered |
+| **Distribution** | Direct download or S3/R2 | Shared office LAN cache with private S3 fallback, "uploading" state until S3 has the build, and install-page access control |
+| **Operations** | — | DingTalk/JSON release webhooks, in-app update check API, per-platform release retention, scheduled S3 backups |
+
+### Highlights
+
+- **LAN-first publishing**: the CI runner hands the build to the office cache, which signs it so the office can install right away, then uploads it to S3 in the background. Until S3 has it, the public page shows "uploading" and the update check keeps it hidden. If the cache is down, the runner uploads straight to S3. See [`docs/shared-lan-cache.zh-CN.md`](docs/shared-lan-cache.zh-CN.md).
+- **New devices without a new upload**: when an admin registers testers' devices with Apple, AOTA re-signs the newest iOS build for them — on the office cache when it can, on the server otherwise.
+- **Built for agents**: the CLI prints `--json` results and documents its exit codes in `fenfa schema`, the Agent Skill teaches the release workflow, and MCP exposes products, variants, and releases with confirmation on deletes.
+
+---
 
 ## Quick Start
 
@@ -30,6 +77,8 @@ fenfa doctor --json
 fenfa release publish --product my-app --product-name "My App" --version 1.4.0 --create-missing --public --json ./dist/*
 fenfa skill install --target agents && fenfa schema
 ```
+
+## Guides
 
 ### Remote MCP
 
@@ -87,6 +136,11 @@ See [`docs/config.example.json`](docs/config.example.json), [`internal/server/ro
 - `cmd/server`, `internal/server`, `internal/store`, `internal/web` — Gin server, SQLite/GORM, embedded UI
 - `web/front`, `web/admin`, `skills/fenfa` — React/Vite UIs and embedded Agent Skill
 
-## Links & License
+## Credits & Upstream Lineage
 
-- [Documentation](https://docs.openprx.dev/en/fenfa/) · [Community](https://community.openprx.dev) · [MIT](LICENSE)
+- **[openprx/fenfa](https://github.com/openprx/fenfa)** — the upstream Fenfa project: multi-platform upload and parsing, install pages, UDID binding, Apple Developer API, and S3/R2 storage ([documentation](https://docs.openprx.dev/en/fenfa/))
+- **[zsign](https://github.com/zhlynn/zsign)**, **[apksigner](https://developer.android.com/tools/apksigner)**, and **[rcodesign](https://github.com/indygreg/apple-platform-rs)** — signing and notarization tools shipped in the server image
+
+## License
+
+Released under the **[MIT License](./LICENSE)**, same as upstream.

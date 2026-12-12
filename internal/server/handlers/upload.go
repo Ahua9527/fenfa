@@ -345,6 +345,33 @@ func finishUpload(ctx context.Context, db *gorm.DB, cfg *config.Config, p upload
 		uploadedS3, uploadedS3Key, release.StoragePath = s3c, s3Key, "s3://"+s3Key
 	}
 
+	if err := recordRelease(db, p, release, profile, iconData, ip, ua, onCommit); err != nil {
+		if uploadedS3 != nil {
+			_ = uploadedS3.Delete(ctx, uploadedS3Key)
+		}
+		return false, &uploadFailure{http.StatusInternalServerError, "DB", err.Error()}
+	}
+	keepLocal := uploadedS3 == nil
+
+	if keepLocal {
+		meta := map[string]any{
+			"app_id": p.LegacyAppID, "product_id": p.ProductID, "variant_id": p.VariantID, "release_id": release.ID,
+			"platform": p.Platform, "identifier": p.Identifier, "version": p.Version, "build": p.Build, "min_os": p.MinOS,
+			"size": release.SizeBytes, "sha256": release.SHA256, "changelog": p.Changelog, "uploaded_by": "api", "uploaded_at": time.Now().UTC(),
+		}
+		if mf, err := os.Create(filepath.Join(filepath.Dir(destPath), "meta.json")); err == nil {
+			_ = json.NewEncoder(mf).Encode(meta)
+			_ = mf.Close()
+		} else {
+			log.Printf("[upload] WARN: failed to write meta.json: %v", err)
+		}
+	}
+	return keepLocal, nil
+}
+
+// recordRelease saves a stored release with its profile, then sets the product
+// icon, logs the upload and applies the product's release retention.
+func recordRelease(db *gorm.DB, p uploadParams, release *store.Release, profile *store.ProvisioningProfile, iconData []byte, ip, ua string, onCommit func(tx *gorm.DB) error) error {
 	release.CreatedAt = time.Now()
 	dc := cacheFor(db)
 	if dc != nil {
@@ -385,25 +412,7 @@ func finishUpload(ctx context.Context, db *gorm.DB, cfg *config.Config, p upload
 		dc.writeMu.Unlock()
 	}
 	if txErr != nil {
-		if uploadedS3 != nil {
-			_ = uploadedS3.Delete(ctx, uploadedS3Key)
-		}
-		return false, &uploadFailure{http.StatusInternalServerError, "DB", txErr.Error()}
-	}
-	keepLocal := uploadedS3 == nil
-
-	if keepLocal {
-		meta := map[string]any{
-			"app_id": p.LegacyAppID, "product_id": p.ProductID, "variant_id": p.VariantID, "release_id": release.ID,
-			"platform": p.Platform, "identifier": p.Identifier, "version": p.Version, "build": p.Build, "min_os": p.MinOS,
-			"size": release.SizeBytes, "sha256": release.SHA256, "changelog": p.Changelog, "uploaded_by": "api", "uploaded_at": time.Now().UTC(),
-		}
-		if mf, err := os.Create(filepath.Join(filepath.Dir(destPath), "meta.json")); err == nil {
-			_ = json.NewEncoder(mf).Encode(meta)
-			_ = mf.Close()
-		} else {
-			log.Printf("[upload] WARN: failed to write meta.json: %v", err)
-		}
+		return txErr
 	}
 	var product store.Product
 	if err := db.Select("retain_releases").Where("id = ?", p.ProductID).First(&product).Error; err != nil {
@@ -411,7 +420,7 @@ func finishUpload(ctx context.Context, db *gorm.DB, cfg *config.Config, p upload
 	} else if err := pruneVariantReleases(db, p.VariantID, release.ID, product.RetainReleases); err != nil {
 		log.Printf("[upload] WARN: retention failed for variant %s: %v", p.VariantID, err)
 	}
-	return keepLocal, nil
+	return nil
 }
 
 func uploadResponse(c *gin.Context, db *gorm.DB, cfg *config.Config, p uploadParams, release store.Release) gin.H {
@@ -607,6 +616,11 @@ func coalesceFirstNonEmpty(values ...string) string {
 }
 
 func readProvisioningProfile(releaseID, ipaPath string) *store.ProvisioningProfile {
+	return parseProvisioningProfileToStore(releaseID, readEmbeddedProfile(ipaPath))
+}
+
+// readEmbeddedProfile returns the app's embedded.mobileprovision, or nil.
+func readEmbeddedProfile(ipaPath string) []byte {
 	zr, err := zip.OpenReader(ipaPath)
 	if err != nil {
 		return nil
@@ -614,7 +628,7 @@ func readProvisioningProfile(releaseID, ipaPath string) *store.ProvisioningProfi
 	defer zr.Close()
 	for _, f := range zr.File {
 		if strings.HasPrefix(f.Name, "Payload/") && strings.Count(f.Name, "/") == 2 && strings.HasSuffix(f.Name, ".app/embedded.mobileprovision") {
-			return parseProvisioningProfileToStore(releaseID, readZipLimited(f, maxArchiveMemberBytes))
+			return readZipLimited(f, maxArchiveMemberBytes)
 		}
 	}
 	return nil

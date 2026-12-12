@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"crypto/hmac"
 	"errors"
 	"log"
 	"net/http"
@@ -69,6 +68,10 @@ func downloadPrivateS3(c *gin.Context, cfg *config.Config, rel store.Release, se
 		c.Redirect(http.StatusFound, lancache.FileURL(cache.Origin, rel.SHA256, name, route))
 		return
 	}
+	if rel.LANOnly {
+		errJSON(c, http.StatusConflict, "UPLOADING", "this version is still uploading and can only be installed in the office for now")
+		return
+	}
 
 	client, err := privateS3Client(settings)
 	if err == nil {
@@ -84,14 +87,10 @@ func downloadPrivateS3(c *gin.Context, cfg *config.Config, rel store.Release, se
 	errJSON(c, http.StatusServiceUnavailable, "S3", "could not prepare S3 download")
 }
 
-func LANCacheReleases(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
-	auth := []byte("Bearer " + lancache.FeedToken(cfg.Server.LANCache.Key))
+// LANCacheReleases lists the files the cache should hold. LAN-only releases
+// have no URL: the cache already has them and they are not in S3 yet.
+func LANCacheReleases(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		c.Header("Cache-Control", "private, no-store")
-		if !hmac.Equal([]byte(c.GetHeader("Authorization")), auth) {
-			c.Status(http.StatusUnauthorized)
-			return
-		}
 		limit := lancache.DefaultKeep
 		if raw := c.Query("limit"); raw != "" {
 			n, err := strconv.Atoi(raw)
@@ -102,7 +101,7 @@ func LANCacheReleases(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			limit = n
 		}
 		var releases []store.Release
-		if err := db.Select("releases.storage_path, releases.sha256, releases.size_bytes").
+		if err := db.Select("releases.storage_path, releases.sha256, releases.size_bytes, releases.lan_only").
 			Joins("JOIN variants ON variants.id = releases.variant_id").
 			Joins("JOIN products ON products.id = variants.product_id").
 			Where("products.published AND variants.published AND releases.storage_path LIKE 's3://%' AND length(releases.sha256) = 64 AND releases.size_bytes > 0").
@@ -121,6 +120,10 @@ func LANCacheReleases(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			}
 			for _, rel := range releases {
 				if !lancache.ValidDigest(rel.SHA256) {
+					continue
+				}
+				if rel.LANOnly {
+					files = append(files, lancache.File{SHA256: rel.SHA256, Size: rel.SizeBytes})
 					continue
 				}
 				address, err := client.PresignDownload(c.Request.Context(), strings.TrimPrefix(rel.StoragePath, "s3://"), "", time.Hour)

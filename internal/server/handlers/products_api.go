@@ -108,6 +108,9 @@ func ProductDetailJSON(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 					"min_os": r.MinOS, "changelog": r.Changelog, "notarized": r.Notarized, "device_family": r.DeviceFamily,
 					"actions": releaseActions(productKey, v.Platform, domains, r.ID, grantParam),
 				}
+				if r.LANOnly {
+					rd["uploading"] = true
+				}
 				if cfg.Server.LANCache.Origin != "" && strings.HasPrefix(r.StoragePath, "s3://") {
 					rd["lan_cache"] = true
 				}
@@ -176,6 +179,10 @@ func ProductLatestRelease(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 		}
 		if channel := c.Query("channel"); channel != "" {
 			q = q.Where("releases.channel = ?", channel)
+		}
+		// Builds still uploading to S3 can only be installed in the office.
+		if cache := cfg.Server.LANCache; cache.Origin == "" || !isOfficeClient(cache.OfficeNetworks, c.ClientIP()) {
+			q = q.Where("NOT releases.lan_only")
 		}
 		var r store.Release
 		if err := q.Order("releases.build desc, releases.created_at desc").Limit(1).Find(&r).Error; err != nil {

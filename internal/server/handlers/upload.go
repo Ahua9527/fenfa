@@ -28,6 +28,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"howett.net/plist"
 
 	"github.com/openprx/fenfa/internal/config"
@@ -46,6 +47,8 @@ type uploadParams struct {
 	// product icon (HasIcon false). IconBase64, sent with the upload, always applies.
 	ParsedIcon string
 	HasIcon    bool
+	// Receipt is recorded with the release when the client sent a request key.
+	Receipt *store.UploadReceipt
 }
 
 func parseUploadFormTarget(c *gin.Context, db *gorm.DB) (uploadTarget, *multipart.FileHeader, string, bool) {
@@ -152,7 +155,14 @@ func Upload(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		doUpload(c, db, cfg, file, plainUploadParams(target, formUploadFields(c)))
+		receipt, err := formUploadRequest(c, false).receipt(target.Variant.ID)
+		if err != nil {
+			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+			return
+		}
+		p := plainUploadParams(target, formUploadFields(c))
+		p.Receipt = receipt
+		doUpload(c, db, cfg, file, p)
 	}
 }
 
@@ -160,6 +170,11 @@ func SmartUpload(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		target, file, ext, ok := parseUploadFormTarget(c, db)
 		if !ok {
+			return
+		}
+		receipt, err := formUploadRequest(c, true).receipt(target.Variant.ID)
+		if err != nil {
+			errJSON(c, http.StatusBadRequest, "BAD_REQUEST", err.Error())
 			return
 		}
 		origTmp, err := os.CreateTemp("", "smart-orig-*"+ext)
@@ -193,6 +208,7 @@ func SmartUpload(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 		p := smartUploadParams(target, formUploadFields(c), parsed)
 		p.SavedFilePath = origPath
 		p.Filename = smartUploadFilename(file.Filename, p.Version, ext)
+		p.Receipt = receipt
 		doUpload(c, db, cfg, file, p)
 	}
 }
@@ -265,6 +281,9 @@ func releaseS3Key(productID, variantID, releaseID, filename string) string {
 }
 
 func doUpload(c *gin.Context, db *gorm.DB, cfg *config.Config, file *multipart.FileHeader, p uploadParams) {
+	if answerReplay(c, db, cfg, p) {
+		return
+	}
 	ext := detectFileExt(file.Filename)
 	release := newUploadRelease(p, "rel_"+randHexN(8), ext)
 	appDir := filepath.Join("uploads", p.ProductID, p.VariantID, release.ID)
@@ -289,8 +308,25 @@ func doUpload(c *gin.Context, db *gorm.DB, cfg *config.Config, file *multipart.F
 	if !ok {
 		return
 	}
+	if p.Receipt != nil {
+		sum := preHash
+		if sum == "" {
+			var err error
+			if sum, _, err = hashReleaseFile(destPath); err != nil {
+				errJSON(c, http.StatusInternalServerError, "IO", err.Error())
+				return
+			}
+		}
+		if sum != p.Receipt.SourceSHA256 {
+			errJSON(c, http.StatusBadRequest, "SOURCE_SHA256_MISMATCH", "the uploaded file does not match source_sha256")
+			return
+		}
+	}
 	var fail *uploadFailure
 	keepLocal, fail = finishUpload(c.Request.Context(), db, cfg, p, &release, destPath, preHash, preSize, false, c.ClientIP(), c.Request.UserAgent(), nil)
+	if fail != nil && fail.Code == receiptTaken && answerReplay(c, db, cfg, p) {
+		return
+	}
 	if fail != nil {
 		errJSON(c, fail.Status, fail.Code, fail.Message)
 		return
@@ -352,8 +388,12 @@ func finishUpload(ctx context.Context, db *gorm.DB, cfg *config.Config, p upload
 	}
 
 	if err := recordRelease(db, p, release, profile, iconData, ip, ua, onCommit); err != nil {
+		// The key belongs to this attempt's release ID alone.
 		if uploadedS3 != nil {
 			_ = uploadedS3.Delete(ctx, uploadedS3Key)
+		}
+		if errors.Is(err, errReceiptTaken) {
+			return false, &uploadFailure{http.StatusConflict, receiptTaken, err.Error()}
 		}
 		return false, &uploadFailure{http.StatusInternalServerError, "DB", err.Error()}
 	}
@@ -375,8 +415,10 @@ func finishUpload(ctx context.Context, db *gorm.DB, cfg *config.Config, p upload
 	return keepLocal, nil
 }
 
-// recordRelease saves a stored release with its profile, then sets the product
-// icon, logs the upload and applies the product's release retention.
+// recordRelease saves a stored release with its profile and receipt, then sets
+// the product icon, logs the upload and applies the product's release
+// retention. It returns errReceiptTaken, having saved nothing, when another
+// release already has the receipt's request key.
 func recordRelease(db *gorm.DB, p uploadParams, release *store.Release, profile *store.ProvisioningProfile, iconData []byte, ip, ua string, onCommit func(tx *gorm.DB) error) error {
 	release.CreatedAt = time.Now()
 	dc := cacheFor(db)
@@ -384,6 +426,17 @@ func recordRelease(db *gorm.DB, p uploadParams, release *store.Release, profile 
 		dc.writeMu.Lock()
 	}
 	txErr := db.Transaction(func(tx *gorm.DB) error {
+		if p.Receipt != nil {
+			r := *p.Receipt
+			r.ReleaseID, r.CreatedAt = release.ID, release.CreatedAt
+			res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&r)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				return errReceiptTaken
+			}
+		}
 		if err := tx.Create(release).Error; err != nil {
 			return err
 		}

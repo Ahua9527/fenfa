@@ -180,7 +180,8 @@ func UpdateSystemSettings(db *gorm.DB) gin.HandlerFunc {
 func GetUploadConfig(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		s, _ := getCachedSettings(db)
-		out := gin.H{"storage_type": coalesceFirstNonEmpty(s.StorageType, "local"), "upload_domain": s.UploadDomain}
+		// upload_receipts: uploads take request_key and source_sha256, see uploadRequest.
+		out := gin.H{"storage_type": coalesceFirstNonEmpty(s.StorageType, "local"), "upload_domain": s.UploadDomain, "upload_receipts": true}
 		if cfg.Server.LANCache.Origin != "" && s.StorageType == "s3" {
 			out["lan_cache_origin"] = cfg.Server.LANCache.Origin
 		}

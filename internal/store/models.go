@@ -40,6 +40,20 @@ type ServerKey struct {
 	Value []byte
 }
 
+// UploadReceipt records which release an upload with a client-chosen request
+// key produced, so a retry after a lost reply gets that release back instead
+// of recording another one. Fingerprint covers the SHA-256 of the package the
+// client sent, before signing, and the release fields it asked for. Receipts
+// are kept after their release is deleted, so a late retry is told so.
+type UploadReceipt struct {
+	VariantID    string `gorm:"primaryKey;size:64"`
+	RequestKey   string `gorm:"primaryKey;size:128"`
+	SourceSHA256 string `gorm:"size:64"`
+	Fingerprint  string `gorm:"size:64"`
+	ReleaseID    string `gorm:"size:64"`
+	CreatedAt    time.Time
+}
+
 // UploadSession tracks a package a client sends straight to S3. The server
 // processes it after the client reports the upload complete.
 type UploadSession struct {
@@ -61,6 +75,8 @@ type UploadSession struct {
 	ClientIP     string `gorm:"size:64"`
 	UserAgent    string `gorm:"size:512"`
 	Identifier   string `gorm:"size:255"`
+	RequestKey   string `gorm:"size:128"` // optional, see UploadReceipt
+	SourceSHA256 string `gorm:"size:64"`
 	Status       string `gorm:"index;size:16"` // uploading, processing, done or failed
 	ErrorStatus  int
 	ErrorCode    string `gorm:"size:64"`

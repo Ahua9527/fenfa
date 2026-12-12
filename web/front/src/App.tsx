@@ -102,7 +102,5 @@ export function App() {
   }
 
   const pinned = Boolean(releaseParam && releaseParam === release.id && latest && release.id !== latest.id)
-  // Keyed by build: a re-check that brings a newer build starts its install state afresh,
-  // while the same build going from uploading to public keeps it.
-  return <MobilePage key={`${mobileVariant.id}:${release.id}`} data={data} variant={mobileVariant} release={release} latest={latest} pinned={pinned} client={client} />
+  return <MobilePage data={data} variant={mobileVariant} release={release} latest={latest} pinned={pinned} client={client} />
 }

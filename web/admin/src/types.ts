@@ -22,7 +22,7 @@ export interface AdminProduct {
 export type AccessMode = 'public' | 'password' | 'link'
 export interface ShareLink { id: string; label: string; expires_at: string; created_at: string; expired: boolean; url: string }
 export interface ProductSummary extends AdminProduct {
-  variant_count: number; platforms: Platform[]; downloads: number
+  variant_count: number; platforms: Platform[]; downloads: number; ios_device_family?: string
   latest_version?: string; latest_build?: number; latest_release_at?: string
 }
 export interface ProductDetail { product: AdminProduct; variants: AdminVariant[]; usage?: { size_bytes: number; release_count: number } }

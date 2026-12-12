@@ -187,9 +187,10 @@ func listAdminProducts(db *gorm.DB, principal *middleware.Principal, f productLi
 
 	downloadsByProd := make(map[string]int64, len(products))
 	latestByProd := make(map[string]store.Release, len(products))
+	iosFamilyByProd := make(map[string]string, len(products)) // from the newest iOS build that recorded it
 	if len(allVariantIDs) > 0 {
 		var rels []store.Release
-		if err := db.Select("id, variant_id, version, build, download_count, created_at").
+		if err := db.Select("id, variant_id, version, build, download_count, created_at, device_family").
 			Where("variant_id IN ?", allVariantIDs).Order("build desc, created_at desc").Find(&rels).Error; err != nil {
 			return nil, 0, err
 		}
@@ -198,6 +199,9 @@ func listAdminProducts(db *gorm.DB, principal *middleware.Principal, f productLi
 			downloadsByProd[pid] += r.DownloadCount
 			if _, exists := latestByProd[pid]; !exists {
 				latestByProd[pid] = r
+			}
+			if _, exists := iosFamilyByProd[pid]; !exists && r.DeviceFamily != "" {
+				iosFamilyByProd[pid] = r.DeviceFamily
 			}
 		}
 	}
@@ -214,6 +218,7 @@ func listAdminProducts(db *gorm.DB, principal *middleware.Principal, f productLi
 		}
 		item := adminProductPayload(p)
 		item["variant_count"], item["platforms"], item["downloads"] = len(vs), platforms, downloadsByProd[p.ID]
+		item["ios_device_family"] = iosFamilyByProd[p.ID]
 		if lat, ok := latestByProd[p.ID]; ok {
 			item["latest_version"], item["latest_build"], item["latest_release_at"] = lat.Version, lat.Build, lat.CreatedAt
 		}

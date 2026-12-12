@@ -3,7 +3,7 @@ import { AppIcon } from './AppIcon'
 import { useQrCode } from '../hooks'
 import { copyText, lanLink, postEvent, probeLAN, triggerDownload } from '../lib/api'
 import { archLabel, isAppleSiliconArch, isIntelArch, pickVariant, variantMatchesArch, type ClientInfo } from '../lib/platform'
-import { changelogLines, extLabel, formatReleaseTime, isProfileExpired, joinClasses, platformLabel, releaseLabel, releaseSize, requirementsLabel } from '../lib/format'
+import { changelogLines, extLabel, formatReleaseTime, iosPlatformLabel, isProfileExpired, joinClasses, platformLabel, releaseLabel, releaseSize, requirementsLabel } from '../lib/format'
 import type { Platform, ProductPayload, ReleaseItem, VariantItem } from '../types'
 
 const DESKTOP_PLATFORMS: Platform[] = ['macos', 'windows', 'linux']
@@ -132,7 +132,7 @@ export function DesktopPage({ data, client, releaseParam }: { data: ProductPaylo
           <div className="grid-2">
             {iosVariant ? (
               <MobileCard
-                title="iOS" badge={client.ipad && iosRel ? '推荐' : undefined} danger={isProfileExpired(iosRel?.provisioning_profile)}
+                title={iosPlatformLabel(iosRel?.device_family)} badge={client.ipad && iosRel ? '推荐' : undefined} danger={isProfileExpired(iosRel?.provisioning_profile)}
                 sizeText={isProfileExpired(iosRel?.provisioning_profile) ? '签名已过期' : releaseSize(iosRel)}
                 req={[requirementsLabel('ios', iosVariant.min_os, iosRel?.min_os, iosRel?.provisioning_profile), releaseLabel(iosRel)].filter(Boolean).join(' · ')} qr={iosQr} qrAlt="iOS 扫码安装二维码"
                 action={client.ipad && iosRel ? <a className="mob-pill mob-pill--rec" href={iosUrl} onClick={() => track(iosVariant, iosRel, iosUrl)}>安装</a> : (

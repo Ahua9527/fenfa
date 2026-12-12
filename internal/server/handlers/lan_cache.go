@@ -138,3 +138,23 @@ func LANCacheReleases(db *gorm.DB) gin.HandlerFunc {
 		okJSON(c, http.StatusOK, gin.H{"files": files})
 	}
 }
+
+// LANCacheLANOnly lists every LAN-only release with the digest and size of its
+// current file, a page at a time (lancache.LANOnlyPath). The cache queues the
+// S3 upload of one whose publish reply it lost, and keeps its file.
+func LANCacheLANOnly(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var rels []store.Release
+		if err := db.Select("id, sha256, size_bytes").Where("lan_only AND id > ?", c.Query("after")).
+			Order("id").Limit(lancache.LANOnlyPageSize).Find(&rels).Error; err != nil {
+			log.Printf("[lan-cache] find LAN-only releases: %v", err)
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
+		out := make([]lancache.LANOnly, 0, len(rels))
+		for _, rel := range rels {
+			out = append(out, lancache.LANOnly{ID: rel.ID, SHA256: rel.SHA256, Size: rel.SizeBytes})
+		}
+		okJSON(c, http.StatusOK, gin.H{"releases": out})
+	}
+}

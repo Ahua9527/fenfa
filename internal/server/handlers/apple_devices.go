@@ -22,7 +22,7 @@ func getAppleClient(db *gorm.DB) (*apple.Client, error) {
 }
 
 func safeDeviceName(d store.IOSDevice) string {
-	return coalesceFirstNonEmpty(d.DeviceName, d.Model, apple.DefaultDeviceName(d.UDID))
+	return coalesceFirstNonEmpty(d.DeviceName, apple.ModelName(d.Model), apple.DefaultDeviceName(d.UDID))
 }
 
 func registerDeviceWithApple(db *gorm.DB, client *apple.Client, d *store.IOSDevice) (string, string, error) {

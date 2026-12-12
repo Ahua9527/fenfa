@@ -211,6 +211,7 @@ type UDIDNonce struct {
 	AppID            string    `gorm:"size:64;index"`
 	VariantID        string    `gorm:"size:64;index" json:"variant_id"`
 	ReleaseID        string    `gorm:"size:64" json:"-"`
+	DeviceName       string    `gorm:"size:128" json:"-"` // typed on the install page; iOS no longer sends DEVICE_NAME
 	DeviceID         string    `gorm:"size:64;index" json:"-"`
 	BrowserTokenHash string    `gorm:"size:64;index;index:idx_nonces_token_used,priority:1" json:"-"`
 	CreatedAt        time.Time `gorm:"index:idx_nonces_token_used,priority:3,sort:desc" json:"created_at"`

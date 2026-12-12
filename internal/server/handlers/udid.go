@@ -196,9 +196,14 @@ func UDIDProfile(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 				return
 			}
 		}
+		deviceName := strings.TrimSpace(c.Query("name"))
+		if deviceName != "" && !validDeviceName(deviceName) {
+			c.String(http.StatusBadRequest, "设备名称须为 1 至 128 个字符，且不能包含控制字符")
+			return
+		}
 		browserToken, now := randHexN(32), time.Now()
 		rec := store.UDIDNonce{
-			Nonce: nonce, AppID: appID, VariantID: variantID, ReleaseID: c.Query("release"),
+			Nonce: nonce, AppID: appID, VariantID: variantID, ReleaseID: c.Query("release"), DeviceName: deviceName,
 			BrowserTokenHash: deviceTokenHash(browserToken), CreatedAt: now, ExpiresAt: now.Add(10 * time.Minute),
 		}
 		if db.WithContext(c.Request.Context()).Create(&rec).Error != nil {
@@ -263,6 +268,9 @@ func UDIDCallback(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			if info.Challenge != "" && info.Challenge != nonce {
 				errJSON(c, http.StatusBadRequest, "INVALID_NONCE", "challenge mismatch")
 				return
+			}
+			if reg.DeviceName != "" {
+				info.DeviceName = reg.DeviceName // the name typed on the install page wins over what iOS sends
 			}
 			var pending *store.IOSDevice // set when an admin should register the device with Apple
 			err = qdb.Transaction(func(tx *gorm.DB) error {

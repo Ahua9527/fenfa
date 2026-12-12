@@ -126,7 +126,7 @@ function DevicesPanel() {
             <div className="device-row" key={d.id}>
               <div className="device-left">
                 <input type="checkbox" checked={selected.has(d.id)} disabled={d.apple_registered} onChange={() => toggle(d.id)} aria-label={d.device_name || d.udid} />
-                <div><span className="device-name">{d.device_name || '未命名设备'}</span><span className="device-udid">{d.udid} · {d.os_version || d.model || 'iOS'}</span></div>
+                <div><span className="device-name">{d.device_name || d.model_name || '未命名设备'}</span><span className="device-udid">{d.udid} · {d.os_version || d.model || 'iOS'}</span></div>
               </div>
               <div className="device-right">
                 <span className={joinClasses('state-text', d.apple_registered ? 'state-text--on' : 'state-text--wait')}>{d.apple_registered ? '已登记' : '待登记'}</span>

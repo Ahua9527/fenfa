@@ -65,6 +65,27 @@ func directUploadClient(cfg *config.Config, s store.SystemSettings) (*s3client.C
 	return s3client.NewClient(s.S3Endpoint, s.S3Bucket, s.S3AccessKey, s.S3SecretKey), nil
 }
 
+// multipartPartSize is directPartSize, or larger for files that would need
+// more than the 10,000 parts S3 allows.
+func multipartPartSize(size int64) int64 {
+	if need := (size + directMaxParts - 1) / directMaxParts; need > directPartSize {
+		return (need + 1<<20 - 1) &^ (1<<20 - 1)
+	}
+	return directPartSize
+}
+
+func presignParts(ctx context.Context, cloud *s3client.Client, key, uploadID string, count int) ([]gin.H, error) {
+	parts := make([]gin.H, count)
+	for i := range parts {
+		u, err := cloud.PresignUploadPart(ctx, key, uploadID, int32(i+1), directURLTTL)
+		if err != nil {
+			return nil, err
+		}
+		parts[i] = gin.H{"number": i + 1, "url": u}
+	}
+	return parts, nil
+}
+
 func directPartCount(s store.UploadSession) int {
 	return int((s.SizeBytes + s.PartSize - 1) / s.PartSize)
 }
@@ -102,25 +123,18 @@ func StartDirectUpload(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 			Version: req.Version, Build: req.Build, Channel: req.Channel, MinOS: req.MinOS, Changelog: req.Changelog,
 			ClientIP: c.ClientIP(), UserAgent: c.Request.UserAgent(), Status: directUploading,
 		}
-		// S3 allows at most 10,000 parts, so very large files use larger parts.
-		if need := (req.Size + directMaxParts - 1) / directMaxParts; need > s.PartSize {
-			s.PartSize = (need + 1<<20 - 1) &^ (1<<20 - 1)
-		}
+		s.PartSize = multipartPartSize(req.Size)
 		s.ObjectKey = releaseS3Key(s.ProductID, s.VariantID, s.ReleaseID, s.FileName)
 		ctx := c.Request.Context()
 		if s.MultipartID, err = cloud.CreateMultipartUpload(ctx, s.ObjectKey, contentTypeForExt(ext)); err != nil {
 			errJSON(c, http.StatusBadGateway, "S3", err.Error())
 			return
 		}
-		parts := make([]gin.H, directPartCount(s))
-		for i := range parts {
-			u, err := cloud.PresignUploadPart(ctx, s.ObjectKey, s.MultipartID, int32(i+1), directURLTTL)
-			if err != nil {
-				_ = cloud.AbortMultipartUpload(ctx, s.ObjectKey, s.MultipartID)
-				errJSON(c, http.StatusInternalServerError, "S3", err.Error())
-				return
-			}
-			parts[i] = gin.H{"number": i + 1, "url": u}
+		parts, err := presignParts(ctx, cloud, s.ObjectKey, s.MultipartID, directPartCount(s))
+		if err != nil {
+			_ = cloud.AbortMultipartUpload(ctx, s.ObjectKey, s.MultipartID)
+			errJSON(c, http.StatusInternalServerError, "S3", err.Error())
+			return
 		}
 		if err := db.Create(&s).Error; err != nil {
 			_ = cloud.AbortMultipartUpload(ctx, s.ObjectKey, s.MultipartID)

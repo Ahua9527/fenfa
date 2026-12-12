@@ -47,7 +47,7 @@ type ManifestArtifact struct {
 type releaseMetaFlags struct {
 	product, version, channel, minOS, changelog, changelogFile string
 	build                                                      int64
-	createMissing, noSmart, dryRun                             bool
+	createMissing, noSmart, dryRun, noLANCache                 bool
 }
 
 func bindReleaseMetaFlags(fs *flag.FlagSet, m *releaseMetaFlags) {
@@ -61,6 +61,7 @@ func bindReleaseMetaFlags(fs *flag.FlagSet, m *releaseMetaFlags) {
 	fs.BoolVar(&m.createMissing, "create-missing", false, "")
 	fs.BoolVar(&m.noSmart, "no-smart", false, "")
 	fs.BoolVar(&m.dryRun, "dry-run", false, "")
+	fs.BoolVar(&m.noLANCache, "no-lan-cache", false, "")
 }
 
 func (a *App) runRelease(ctx context.Context, args []string) error {
@@ -168,16 +169,21 @@ func (a *App) runReleaseList(ctx context.Context, args []string) error {
 				"id": r.ID, "variant_id": v.ID, "platform": v.Platform, "arch": v.Arch, "installer_type": v.InstallerType,
 				"version": r.Version, "build": r.Build, "channel": r.Channel, "min_os": r.MinOS, "size_bytes": r.SizeBytes,
 				"download_count": r.DownloadCount, "file_name": r.FileName, "created_at": r.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
+				"lan_only": r.LANOnly,
 			}
 			if r.ProvisioningProfile != nil {
 				it["provisioning_profile"] = r.ProvisioningProfile
 			}
 			items = append(items, it)
-			rows = append(rows, []any{r.ID, v.Platform, valueOrDash(v.Arch), valueOrDash(r.Version), r.Build, r.DownloadCount, valueOrDash(r.FileName)})
+			status := "public"
+			if r.LANOnly {
+				status = "uploading (office only)"
+			}
+			rows = append(rows, []any{r.ID, v.Platform, valueOrDash(v.Arch), valueOrDash(r.Version), r.Build, r.DownloadCount, status, valueOrDash(r.FileName)})
 		}
 	}
 	return a.emitTable(map[string]any{"product": detail.Product, "items": items, "total": len(items)},
-		"No releases found.", "RELEASE ID\tPLATFORM\tARCH\tVERSION\tBUILD\tDOWNLOADS\tFILE", rows, "%s\t%s\t%s\t%s\t%d\t%d\t%s")
+		"No releases found.", "RELEASE ID\tPLATFORM\tARCH\tVERSION\tBUILD\tDOWNLOADS\tSTATUS\tFILE", rows, "%s\t%s\t%s\t%s\t%d\t%d\t%s\t%s")
 }
 
 func (a *App) runReleaseParse(ctx context.Context, args []string) error {
@@ -331,7 +337,7 @@ func (a *App) runReleaseUpload(ctx context.Context, args []string) error {
 	smart := useSmartUpload(meta.noSmart, spec)
 	res, err := c.Upload(ctx, client.UploadRequest{
 		VariantID: targetVID, FilePath: pos[0], Version: spec.Version, Build: spec.Build,
-		Channel: spec.Channel, MinOS: spec.MinOS, Changelog: spec.Changelog, Smart: smart, OnProgress: a.progressPrinter(spec.FileName),
+		Channel: spec.Channel, MinOS: spec.MinOS, Changelog: spec.Changelog, Smart: smart, NoLANCache: meta.noLANCache, OnProgress: a.progressPrinter(spec.FileName),
 	})
 	if err != nil {
 		return err
@@ -346,8 +352,13 @@ func (a *App) runReleaseUpload(ctx context.Context, args []string) error {
 	if res.URLs.IOSInstall != "" && res.App.Platform == "ios" {
 		fmt.Fprintf(a.Stdout, "iOS Install:  %s\n", res.URLs.IOSInstall)
 	}
+	if res.Release.LANOnly {
+		fmt.Fprintln(a.Stdout, lanOnlyNote)
+	}
 	return nil
 }
+
+const lanOnlyNote = "Published through the office cache: office networks can install it now; it becomes public when the cache finishes uploading it to S3. Do not upload it again."
 
 func createVariantForSpec(ctx context.Context, c *client.Client, product client.ProductSummary, s ArtifactSpec) (*client.Variant, error) {
 	pub := true
@@ -577,6 +588,7 @@ func (a *App) runReleasePublish(ctx context.Context, args []string) error {
 		DownloadURL    string `json:"download_url,omitempty"`
 		ReleaseURL     string `json:"release_url,omitempty"`
 		IOSInstallURL  string `json:"ios_install_url,omitempty"`
+		LANOnly        bool   `json:"lan_only,omitempty"`
 	}
 	results := make([]publishItemResult, len(planItems))
 	for i, it := range planItems {
@@ -609,7 +621,7 @@ func (a *App) runReleasePublish(ctx context.Context, args []string) error {
 			}
 			up, upErr := c.Upload(ctx, client.UploadRequest{
 				VariantID: vid, FilePath: item.Spec.FilePath, Version: item.Spec.Version, Build: item.Spec.Build,
-				Channel: item.Spec.Channel, MinOS: item.Spec.MinOS, Changelog: item.Spec.Changelog, Smart: item.SmartUpload, OnProgress: prog,
+				Channel: item.Spec.Channel, MinOS: item.Spec.MinOS, Changelog: item.Spec.Changelog, Smart: item.SmartUpload, NoLANCache: meta.noLANCache, OnProgress: prog,
 			})
 			if prog != nil {
 				a.finishProgress()
@@ -619,7 +631,7 @@ func (a *App) runReleasePublish(ctx context.Context, args []string) error {
 				return
 			}
 			results[idx].Success, results[idx].ReleaseID, results[idx].Version, results[idx].Build = true, up.Release.ID, up.Release.Version, up.Release.Build
-			results[idx].DownloadURL, results[idx].ReleaseURL = up.URLs.Download, up.URLs.ReleasePage
+			results[idx].DownloadURL, results[idx].ReleaseURL, results[idx].LANOnly = up.URLs.Download, up.URLs.ReleasePage, up.Release.LANOnly
 			if item.Spec.Platform == "ios" {
 				results[idx].IOSInstallURL = up.URLs.IOSInstall
 			}
@@ -651,14 +663,20 @@ func (a *App) runReleasePublish(ctx context.Context, args []string) error {
 	} else {
 		fmt.Fprintf(a.Stdout, "Product: %s (%s) — %s\nPublished: %v | Uploaded: %d/%d\n\n", product.Name, product.ID, pageURL, product.Published, succeeded, len(results))
 		rows := make([][]any, 0, len(results))
+		lanOnly := false
 		for _, r := range results {
 			st, det := "OK", r.DownloadURL
 			if !r.Success {
 				st, det = "FAIL", r.Error
+			} else if r.LANOnly {
+				st, lanOnly = "OK (office only)", true
 			}
 			rows = append(rows, []any{st, r.Platform, valueOrDash(r.Arch), valueOrDash(r.ReleaseID), valueOrDash(r.Version), r.File, det})
 		}
 		_ = a.emitTable(nil, "", "STATUS\tPLATFORM\tARCH\tRELEASE\tVERSION\tFILE\tDETAIL", rows, "%s\t%s\t%s\t%s\t%s\t%s\t%s")
+		if lanOnly {
+			fmt.Fprintln(a.Stdout, "\n"+lanOnlyNote)
+		}
 	}
 	if failed > 0 && succeeded > 0 {
 		return &PartialError{Code: "PARTIAL_PUBLISH", Message: fmt.Sprintf("%d of %d artifacts failed to upload", failed, len(results))}

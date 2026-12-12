@@ -66,7 +66,7 @@ fenfa token delete tok_xxx --yes                               # 立即吊销
 
 ### 直传 S3
 
-存储类型为 S3 时，`fenfa release upload` 和 `fenfa release publish` 把安装包分片直接传到存储桶，不经过 Fenfa 服务器。服务器随后从 S3 下载一次，完成解析、签名和校验；只有签名或装订改动了文件时，才把新文件写回 S3。处理在后台逐个进行，CLI 等到处理完成后再输出结果，服务器中途重启会自动继续处理。运行 CLI 的机器要能直接连接 S3 API 地址，未完成的上传 24 小时后自动作废。存储类型为 Local 或服务器版本较旧时，CLI 自动改用原来的上传方式；网页后台仍经服务器上传。
+存储类型为 S3 时，`fenfa release upload` 和 `fenfa release publish` 把安装包分片直接传到存储桶，不经过 Fenfa 服务器。服务器随后从 S3 下载一次，完成解析、签名和校验；只有签名或装订改动了文件时，才把新文件写回 S3。处理在后台逐个进行，CLI 等到处理完成后再输出结果，服务器中途重启会自动继续处理。运行 CLI 的机器要能直接连接 S3 API 地址，未完成的上传 24 小时后自动作废。存储类型为 Local 或服务器版本较旧时，CLI 自动改用原来的上传方式；网页后台仍经服务器上传。服务器配置了办公室缓存、且运行 CLI 的机器能连上它时，CLI 先交给缓存发布，详见[局域网优先发布](docs/shared-lan-cache.zh-CN.md#局域网优先发布)。
 
 ### 备份与恢复
 
@@ -83,7 +83,7 @@ fenfa token delete tok_xxx --yes                               # 立即吊销
 
 - 工具：`fenfa_list_products`、`fenfa_inspect_product`、`fenfa_create_product`、`fenfa_ensure_variant`、`fenfa_update_product`、`fenfa_update_variant`、`fenfa_update_release`、`fenfa_publish_product`、`fenfa_unpublish_product`、`fenfa_delete_product`、`fenfa_delete_variant`、`fenfa_delete_release`；管理员 Token 另有 `fenfa_list_events`、`fenfa_list_devices`。删除工具要求 `confirm` 参数重复填写资源的完整 ID。
 - 资源 `fenfa://skill`（Agent Skill 全文），提示模板 `fenfa_release_workflow`。
-- 安装包无法经 MCP 上传。流程：`fenfa_create_product` → `fenfa_ensure_variant` → `fenfa release upload --variant <id>` → `fenfa_inspect_product` → `fenfa_publish_product`（没有可安装版本时会拒绝发布）。
+- 安装包无法经 MCP 上传。流程：`fenfa_create_product` → `fenfa_ensure_variant` → `fenfa release upload --variant <id>` → `fenfa_inspect_product` → `fenfa_publish_product`（没有可安装版本时会拒绝发布）。经办公室缓存发布、还在上传 S3 的版本，`fenfa_inspect_product` 返回 `lan_only: true`，上传完成后自动变为公开，不需要重新上传。
 - MCP 只接受发往 `primary_domain`、`secondary_domains` 或本机地址的请求。反向代理须转发原始 Host，例如 nginx 的 `proxy_set_header Host $host;`，否则返回 403。
 
 ## 配置与架构

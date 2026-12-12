@@ -52,6 +52,8 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
   const [preparedLAN, setPreparedLAN] = useState<string | null>(null)
   const [probingLAN, setProbingLAN] = useState(false)
   const [usedLAN, setUsedLAN] = useState(false)
+  // A build still uploading to S3 can only be installed through the office cache.
+  const [officeOnly, setOfficeOnly] = useState(false)
   const [deviceName, setDeviceName] = useState('')
   const lanProbe = useRef<AbortController | null>(null)
 
@@ -150,7 +152,7 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
   }
 
   const isDone = (!isAndroid && phase === 'done') || (isAndroid && started)
-  const statusText = isAndroid ? (started ? '下载完成后点击通知栏安装包' : '') : phase === 'profile' ? '请在「设置」安装描述文件' : phase === 'done' ? '返回主屏幕查看进度' : ''
+  const statusText = officeOnly ? '新版本上传中，目前只能在办公室网络安装' : isAndroid ? (started ? '下载完成后点击通知栏安装包' : '') : phase === 'profile' ? '请在「设置」安装描述文件' : phase === 'done' ? '返回主屏幕查看进度' : ''
   const statusClass = joinClasses('status-line', isAndroid || phase === 'done' ? 'status-line--ready' : phase === 'profile' && 'status-line--accent')
   const ctaLabel = probingLAN ? '正在选择下载线路…' : isAndroid ? (started ? '已开始下载' : '下载安装包')
     : phase === 'unbound' ? (checkingReg ? '正在检查…' : '登记此设备')
@@ -166,7 +168,7 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
       start(preparedLAN)
       return
     }
-    if (!release.lan_cache || !release.actions.download || (isAndroid && started)) {
+    if (!release.lan_cache || !release.actions.download || (isAndroid && started && !release.uploading)) {
       start()
       return
     }
@@ -177,6 +179,8 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
     if (controller.signal.aborted) return
     lanProbe.current = null
     setProbingLAN(false)
+    setOfficeOnly(Boolean(release.uploading && !ticket))
+    if (release.uploading && !ticket) return
     // Some browsers require a fresh tap to open the iOS system installer.
     if (!isAndroid && navigator.userActivation?.isActive !== true) setPreparedLAN(ticket)
     else start(ticket)
@@ -211,7 +215,7 @@ export function MobilePage({ data, variant, release, latest, pinned, client }: {
           <button type="button" className={ctaClass} onClick={onCta} disabled={probingLAN || checkingReg || (!isAndroid && (phase === 'done' || (phase === 'ready' && !canInstall)))}>
             {isDone && <Icon name="check" size={18} />}<span>{ctaLabel}</span>
           </button>
-          {usedLAN && isDone ? (
+          {usedLAN && isDone && !release.uploading ? (
             <button type="button" className="sub-action" onClick={() => isAndroid ? downloadAndroid() : installIOS()}>使用公网重新下载</button>
           ) : subLabel ? <button type="button" className="sub-action" onClick={isAndroid ? () => setStarted(false) : () => (phase === 'done' ? setPhase('ready') : startProfile())}>{subLabel}</button> : null}
         </div>

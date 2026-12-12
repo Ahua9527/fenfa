@@ -139,6 +139,13 @@ func smartUploadParams(target uploadTarget, f uploadFields, parsed gin.H) upload
 	return p
 }
 
+// smartUploadFilename names a parsed package after its original name, the
+// upload time and its version.
+func smartUploadFilename(original, version, ext string) string {
+	stem := strings.TrimSuffix(filepath.Base(original), filepath.Ext(filepath.Base(original)))
+	return fmt.Sprintf("%s_%s_%s%s", coalesceFirstNonEmpty(sanitizeFilename(stem), "app"), time.Now().Format("20060102_150405"), coalesceFirstNonEmpty(sanitizeFilename(version), "0"), ext)
+}
+
 func Upload(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		target, file, _, ok := parseUploadFormTarget(c, db)
@@ -185,8 +192,7 @@ func SmartUpload(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 		}
 		p := smartUploadParams(target, formUploadFields(c), parsed)
 		p.SavedFilePath = origPath
-		stem := strings.TrimSuffix(filepath.Base(file.Filename), filepath.Ext(filepath.Base(file.Filename)))
-		p.Filename = fmt.Sprintf("%s_%s_%s%s", coalesceFirstNonEmpty(sanitizeFilename(stem), "app"), time.Now().Format("20060102_150405"), coalesceFirstNonEmpty(sanitizeFilename(p.Version), "0"), ext)
+		p.Filename = smartUploadFilename(file.Filename, p.Version, ext)
 		doUpload(c, db, cfg, file, p)
 	}
 }
@@ -345,6 +351,33 @@ func finishUpload(ctx context.Context, db *gorm.DB, cfg *config.Config, p upload
 		uploadedS3, uploadedS3Key, release.StoragePath = s3c, s3Key, "s3://"+s3Key
 	}
 
+	if err := recordRelease(db, p, release, profile, iconData, ip, ua, onCommit); err != nil {
+		if uploadedS3 != nil {
+			_ = uploadedS3.Delete(ctx, uploadedS3Key)
+		}
+		return false, &uploadFailure{http.StatusInternalServerError, "DB", err.Error()}
+	}
+	keepLocal := uploadedS3 == nil
+
+	if keepLocal {
+		meta := map[string]any{
+			"app_id": p.LegacyAppID, "product_id": p.ProductID, "variant_id": p.VariantID, "release_id": release.ID,
+			"platform": p.Platform, "identifier": p.Identifier, "version": p.Version, "build": p.Build, "min_os": p.MinOS,
+			"size": release.SizeBytes, "sha256": release.SHA256, "changelog": p.Changelog, "uploaded_by": "api", "uploaded_at": time.Now().UTC(),
+		}
+		if mf, err := os.Create(filepath.Join(filepath.Dir(destPath), "meta.json")); err == nil {
+			_ = json.NewEncoder(mf).Encode(meta)
+			_ = mf.Close()
+		} else {
+			log.Printf("[upload] WARN: failed to write meta.json: %v", err)
+		}
+	}
+	return keepLocal, nil
+}
+
+// recordRelease saves a stored release with its profile, then sets the product
+// icon, logs the upload and applies the product's release retention.
+func recordRelease(db *gorm.DB, p uploadParams, release *store.Release, profile *store.ProvisioningProfile, iconData []byte, ip, ua string, onCommit func(tx *gorm.DB) error) error {
 	release.CreatedAt = time.Now()
 	dc := cacheFor(db)
 	if dc != nil {
@@ -385,25 +418,7 @@ func finishUpload(ctx context.Context, db *gorm.DB, cfg *config.Config, p upload
 		dc.writeMu.Unlock()
 	}
 	if txErr != nil {
-		if uploadedS3 != nil {
-			_ = uploadedS3.Delete(ctx, uploadedS3Key)
-		}
-		return false, &uploadFailure{http.StatusInternalServerError, "DB", txErr.Error()}
-	}
-	keepLocal := uploadedS3 == nil
-
-	if keepLocal {
-		meta := map[string]any{
-			"app_id": p.LegacyAppID, "product_id": p.ProductID, "variant_id": p.VariantID, "release_id": release.ID,
-			"platform": p.Platform, "identifier": p.Identifier, "version": p.Version, "build": p.Build, "min_os": p.MinOS,
-			"size": release.SizeBytes, "sha256": release.SHA256, "changelog": p.Changelog, "uploaded_by": "api", "uploaded_at": time.Now().UTC(),
-		}
-		if mf, err := os.Create(filepath.Join(filepath.Dir(destPath), "meta.json")); err == nil {
-			_ = json.NewEncoder(mf).Encode(meta)
-			_ = mf.Close()
-		} else {
-			log.Printf("[upload] WARN: failed to write meta.json: %v", err)
-		}
+		return txErr
 	}
 	var product store.Product
 	if err := db.Select("retain_releases").Where("id = ?", p.ProductID).First(&product).Error; err != nil {
@@ -411,7 +426,7 @@ func finishUpload(ctx context.Context, db *gorm.DB, cfg *config.Config, p upload
 	} else if err := pruneVariantReleases(db, p.VariantID, release.ID, product.RetainReleases); err != nil {
 		log.Printf("[upload] WARN: retention failed for variant %s: %v", p.VariantID, err)
 	}
-	return keepLocal, nil
+	return nil
 }
 
 func uploadResponse(c *gin.Context, db *gorm.DB, cfg *config.Config, p uploadParams, release store.Release) gin.H {
@@ -420,7 +435,7 @@ func uploadResponse(c *gin.Context, db *gorm.DB, cfg *config.Config, p uploadPar
 	manifestURL := domains.Primary + "/ios/" + release.ID + "/manifest.plist"
 	return gin.H{
 		"app":     gin.H{"id": p.LegacyAppID, "name": p.ProductName, "platform": p.Platform, "bundle_id": p.Identifier, "product_id": p.ProductID, "variant_id": p.VariantID},
-		"release": gin.H{"id": release.ID, "version": release.Version, "build": release.Build, "created_at": release.CreatedAt, "notarized": release.Notarized},
+		"release": gin.H{"id": release.ID, "version": release.Version, "build": release.Build, "created_at": release.CreatedAt, "notarized": release.Notarized, "lan_only": release.LANOnly},
 		"urls": gin.H{
 			"page": domains.Primary + "/products/" + key, "release_page": fmt.Sprintf("%s/products/%s?r=%s&variant=%s", domains.Primary, key, release.ID, p.VariantID),
 			"download": domains.DownloadBase + "/d/" + release.ID, "ios_manifest": manifestURL,
@@ -607,6 +622,11 @@ func coalesceFirstNonEmpty(values ...string) string {
 }
 
 func readProvisioningProfile(releaseID, ipaPath string) *store.ProvisioningProfile {
+	return parseProvisioningProfileToStore(releaseID, readEmbeddedProfile(ipaPath))
+}
+
+// readEmbeddedProfile returns the app's embedded.mobileprovision, or nil.
+func readEmbeddedProfile(ipaPath string) []byte {
 	zr, err := zip.OpenReader(ipaPath)
 	if err != nil {
 		return nil
@@ -614,7 +634,7 @@ func readProvisioningProfile(releaseID, ipaPath string) *store.ProvisioningProfi
 	defer zr.Close()
 	for _, f := range zr.File {
 		if strings.HasPrefix(f.Name, "Payload/") && strings.Count(f.Name, "/") == 2 && strings.HasSuffix(f.Name, ".app/embedded.mobileprovision") {
-			return parseProvisioningProfileToStore(releaseID, readZipLimited(f, maxArchiveMemberBytes))
+			return readZipLimited(f, maxArchiveMemberBytes)
 		}
 	}
 	return nil

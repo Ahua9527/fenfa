@@ -86,7 +86,11 @@ func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 	g.GET("/ios/:releaseID/manifest.plist", handlers.IOSManifest(db, cfg))
 	g.GET("/d/:releaseID", handlers.Download(db, cfg))
 	if cfg.Server.LANCache.Origin != "" {
-		g.GET(lancache.FeedPath, handlers.LANCacheReleases(db, cfg))
+		cache := g.Group("/internal/lan-cache", handlers.RequireLANCache(cfg))
+		cache.GET(strings.TrimPrefix(lancache.FeedPath, "/internal/lan-cache"), handlers.LANCacheReleases(db))
+		cache.POST("/uploads/start", handlers.LANCacheUploadStart(db))
+		cache.POST("/uploads/complete", handlers.LANCacheUploadComplete(db))
+		cache.POST("/uploads/abort", handlers.LANCacheUploadAbort(db))
 	}
 	g.POST("/events", handlers.PostEvent(db))
 	g.GET("/udid/profile.mobileconfig", handlers.UDIDProfile(db, cfg))
@@ -140,7 +144,13 @@ func RegisterRoutes(g *gin.Engine, db *gorm.DB, cfg *config.Config) {
 	member.DELETE("/variants/:variantID", owned, handlers.AdminDeleteVariant(db))
 	member.PUT("/releases/:releaseID", owned, handlers.AdminUpdateRelease(db))
 	member.DELETE("/releases/:releaseID", owned, handlers.AdminDeleteRelease(db))
-	member.GET("/upload-config", handlers.GetUploadConfig(db))
+	member.GET("/upload-config", handlers.GetUploadConfig(db, cfg))
+	if cfg.Server.LANCache.Origin != "" {
+		lan := member.Group("/lan-publish", handlers.RequireLANCache(cfg))
+		lan.POST("/prepare", handlers.LANPublishPrepare(db, cfg))
+		lan.POST("/profile", handlers.LANPublishProfile(db, cfg))
+		lan.POST("/commit", handlers.LANPublishCommit(db, cfg))
+	}
 	member.POST("/uploads", handlers.StartDirectUpload(db, cfg))
 	member.POST("/uploads/:uploadID/complete", handlers.CompleteDirectUpload(db, cfg))
 	member.GET("/uploads/:uploadID", handlers.GetDirectUpload(db, cfg))

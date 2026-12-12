@@ -35,6 +35,7 @@ func (a *App) runSchema(_ []string) error {
 			"profile (~/.config/fenfa/config.json, 0600)",
 		},
 		"global_flags_note":    "Global flags may appear anywhere before '--'.",
+		"upload_routing":       "Uploads try the office cache the server names first (when reachable from this machine and the variant is not signed on the server), then direct S3 upload, then the server. A release published through the cache has lan_only=true: office networks can install it at once, and it becomes public when the cache finishes uploading it to S3. After the cache accepted a file, errors are final; check the product before uploading again. --no-lan-cache skips the cache.",
 		"artifact_flag_syntax": "--artifact <platform>[:<arch>[:<installer_type>]]=<file_path>",
 		"artifact_detection":   ArtifactDetectionRules(),
 		"manifest_schema": map[string]any{
@@ -81,8 +82,8 @@ func (a *App) runSchema(_ []string) error {
 			{"path": "variant delete <variant-id>", "description": "Delete variant and releases", "flags": []string{"--yes", "--force"}},
 			{"path": "release list <product>", "description": "List releases for product", "flags": []string{"--platform", "--variant"}},
 			{"path": "release parse <file>", "description": "Inspect package metadata", "flags": []string{"--local"}},
-			{"path": "release upload <file>", "description": "Upload single artifact", "flags": []string{"--variant", "--product", "--platform", "--arch", "--installer-type", "--create-missing", "--version", "--build", "--channel", "--min-os", "--changelog", "--changelog-file", "--no-smart", "--dry-run"}},
-			{"path": "release publish [files...]", "description": "Multi-platform batch publish with auto-detection, auto-provisioning, and dry-run", "flags": []string{"--product", "--product-name", "--description", "--version", "--build", "--channel", "--min-os", "--changelog", "--changelog-file", "--artifact", "--dir", "--manifest", "--create-missing", "--public", "--no-smart", "--dry-run"}},
+			{"path": "release upload <file>", "description": "Upload single artifact", "flags": []string{"--variant", "--product", "--platform", "--arch", "--installer-type", "--create-missing", "--version", "--build", "--channel", "--min-os", "--changelog", "--changelog-file", "--no-smart", "--dry-run", "--no-lan-cache"}},
+			{"path": "release publish [files...]", "description": "Multi-platform batch publish with auto-detection, auto-provisioning, and dry-run", "flags": []string{"--product", "--product-name", "--description", "--version", "--build", "--channel", "--min-os", "--changelog", "--changelog-file", "--artifact", "--dir", "--manifest", "--create-missing", "--public", "--no-smart", "--dry-run", "--no-lan-cache"}},
 			{"path": "release update <release-id>", "description": "Update release changelog, channel, or min OS (omitted fields unchanged; empty value clears)", "flags": []string{"--changelog", "--changelog-file", "--channel", "--min-os"}},
 			{"path": "release delete <release-id>", "description": "Delete release", "flags": []string{"--yes", "--force"}},
 			{"path": "device list", "description": "List bound iOS devices", "flags": []string{"--variant", "--q", "--from", "--to", "--unregistered", "--limit", "--offset"}},

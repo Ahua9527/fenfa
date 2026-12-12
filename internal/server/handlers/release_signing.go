@@ -100,7 +100,21 @@ func prepareSignedRelease(ctx context.Context, db *gorm.DB, cfg *config.Config, 
 		}
 		return false, false, nil
 	}
-	policy, dir := src.policy, src.dir
+	var stage func(dir string) error
+	var fetch func(string, *x509.Certificate, []byte) ([]byte, error)
+	if src.fromDB {
+		stage = func(dir string) error { return writeSigningMaterials(dir, cfg.Server.SecretKey, platform, src.secrets) }
+		if platform == "ios" {
+			fetch = adHocProfileFetcher(db, cfg.Server.SecretKey, settings, variantID)
+		}
+	}
+	return signPackage(ctx, platform, filename, src.policy, src.dir, stage, fetch, settings)
+}
+
+// signPackage applies a signing policy to filename in place. The materials are
+// in dir, or stage writes them into a private directory. fetch, when set,
+// renews iOS Ad Hoc profiles; settings hold the Apple key for notarization.
+func signPackage(ctx context.Context, platform, filename string, policy releaseSigningPolicy, dir string, stage func(dir string) error, fetch func(string, *x509.Certificate, []byte) ([]byte, error), settings store.SystemSettings) (bool, bool, error) {
 	input, err := filepath.Abs(filename)
 	if err != nil {
 		return true, false, errors.New("installation package path is invalid")
@@ -110,9 +124,9 @@ func prepareSignedRelease(ctx context.Context, db *gorm.DB, cfg *config.Config, 
 		return true, false, errors.New("could not create a private signing directory")
 	}
 	defer os.RemoveAll(work)
-	if src.fromDB {
+	if stage != nil {
 		dir = filepath.Join(work, "materials")
-		if err := writeSigningMaterials(dir, cfg.Server.SecretKey, platform, src.secrets); err != nil {
+		if err := stage(dir); err != nil {
 			return true, false, err
 		}
 	}
@@ -125,10 +139,6 @@ func prepareSignedRelease(ctx context.Context, db *gorm.DB, cfg *config.Config, 
 	case "android":
 		replace, err = signAndroidRelease(ctx, work, dir, input, output, policy)
 	case "ios":
-		var fetch func(string, *x509.Certificate, []byte) ([]byte, error)
-		if src.fromDB {
-			fetch = adHocProfileFetcher(db, cfg.Server.SecretKey, settings, variantID)
-		}
 		replace, err = signIOSRelease(ctx, work, dir, input, output, policy.Identifier, fetch)
 	case "macos":
 		replace, err = notarizeMacRelease(ctx, work, dir, input, output, settings)

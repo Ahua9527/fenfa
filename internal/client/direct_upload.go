@@ -79,7 +79,7 @@ func (c *Client) directUpload(ctx context.Context, req UploadRequest) (*UploadRe
 		return nil, err
 	}
 	up := start.Upload
-	etags, err := c.uploadParts(ctx, f, st.Size(), up.PartSize, len(up.Parts), func(i int) string { return up.Parts[i].URL }, req.OnProgress)
+	etags, err := c.UploadParts(ctx, f, st.Size(), up.PartSize, len(up.Parts), func(i int) string { return up.Parts[i].URL }, req.OnProgress)
 	if err != nil {
 		return nil, err
 	}
@@ -94,9 +94,9 @@ func (c *Client) directUpload(ctx context.Context, req UploadRequest) (*UploadRe
 	return c.waitDirectUpload(ctx, status)
 }
 
-// uploadParts PUTs each part to its presigned URL, a few at a time, and
+// UploadParts PUTs each part to its presigned URL, a few at a time, and
 // returns the ETags in part order.
-func (c *Client) uploadParts(ctx context.Context, f *os.File, size, partSize int64, count int, partURL func(int) string, onProgress func(sent, total int64)) ([]string, error) {
+func (c *Client) UploadParts(ctx context.Context, f *os.File, size, partSize int64, count int, partURL func(int) string, onProgress func(sent, total int64)) ([]string, error) {
 	var mu sync.Mutex
 	var sent int64
 	report := func(delta int64) {

@@ -257,6 +257,7 @@ func adminReleaseItem(r store.Release) gin.H {
 		"id": r.ID, "version": r.Version, "build": r.Build, "created_at": r.CreatedAt,
 		"download_count": r.DownloadCount, "size_bytes": r.SizeBytes, "channel": r.Channel,
 		"min_os": r.MinOS, "changelog": r.Changelog, "file_ext": r.FileExt, "file_name": r.FileName,
+		"lan_only": r.LANOnly,
 	}
 }
 

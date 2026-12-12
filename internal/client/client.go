@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -259,12 +260,84 @@ func (c *Client) ParseApp(ctx context.Context, filePath string) (map[string]any,
 	return result, c.doMultipart(ctx, base+"/admin/api/parse-app", "app_file", filePath, nil, nil, &result)
 }
 
-// Upload sends the package straight to S3 when the server supports it, and
+// Upload publishes the package through the office cache when this machine
+// can reach it, else sends it straight to S3 when the server supports it, and
 // otherwise through the server.
 func (c *Client) Upload(ctx context.Context, req UploadRequest) (*UploadResult, error) {
+	if res, err := c.lanUpload(ctx, req); !errors.Is(err, errLANUnavailable) {
+		return res, err
+	}
 	if res, err := c.directUpload(ctx, req); !errors.Is(err, errDirectUnavailable) {
 		return res, err
 	}
+	base, err := c.uploadBase(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var result UploadResult
+	return &result, c.doMultipart(ctx, base+uploadPath(req), "app_file", req.FilePath, uploadFields(req), req.OnProgress, &result)
+}
+
+// errLANUnavailable means the office cache cannot take this upload: the
+// server has none, it is out of reach, or the variant is signed on the server.
+var errLANUnavailable = errors.New("LAN publish unavailable")
+
+// lanUpload sends the package to the office cache, which signs it, makes it
+// available in the office at once and uploads it to S3 afterwards. Once the
+// upload has started, errors are final: the cache may already have published it.
+func (c *Client) lanUpload(ctx context.Context, req UploadRequest) (*UploadResult, error) {
+	if req.NoLANCache || c.UploadURL != "" || c.BaseURL == "" {
+		return nil, errLANUnavailable
+	}
+	origin, hc, err := c.LANCache(ctx)
+	if origin == "" || err != nil {
+		return nil, errLANUnavailable
+	}
+	lan := *c
+	lan.UploadHTTP = hc
+	var result UploadResult
+	err = lan.doMultipart(ctx, origin+uploadPath(req), "app_file", req.FilePath, uploadFields(req), req.OnProgress, &result)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.Code == "LAN_PUBLISH_UNAVAILABLE") {
+		return nil, errLANUnavailable
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// LANCache returns the office cache the server names, or "" when it names
+// none, and an HTTP client for it. err is set when this machine cannot reach it.
+func (c *Client) LANCache(ctx context.Context) (string, *http.Client, error) {
+	cfg, err := c.UploadConfig(ctx)
+	if err != nil || cfg.LANCacheOrigin == "" {
+		return "", nil, err
+	}
+	origin := NormalizeServerURL(cfg.LANCacheOrigin)
+	hc := &http.Client{Transport: &http.Transport{
+		Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext, TLSHandshakeTimeout: 10 * time.Second,
+	}}
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	probe, err := http.NewRequestWithContext(probeCtx, http.MethodHead, origin, nil)
+	if err == nil {
+		var resp *http.Response
+		if resp, err = hc.Do(probe); err == nil {
+			resp.Body.Close()
+		}
+	}
+	return origin, hc, err
+}
+
+func uploadPath(req UploadRequest) string {
+	if req.Smart {
+		return "/smart-upload"
+	}
+	return "/upload"
+}
+
+func uploadFields(req UploadRequest) map[string]string {
 	fields := map[string]string{"variant_id": req.VariantID}
 	for k, v := range map[string]string{"version": req.Version, "channel": req.Channel, "min_os": req.MinOS, "changelog": req.Changelog} {
 		if v != "" {
@@ -274,16 +347,7 @@ func (c *Client) Upload(ctx context.Context, req UploadRequest) (*UploadResult, 
 	if req.Build > 0 {
 		fields["build"] = strconv.FormatInt(req.Build, 10)
 	}
-	path := "/upload"
-	if req.Smart {
-		path = "/smart-upload"
-	}
-	base, err := c.uploadBase(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var result UploadResult
-	return &result, c.doMultipart(ctx, base+path, "app_file", req.FilePath, fields, req.OnProgress, &result)
+	return fields
 }
 
 // uploadBase picks where file uploads go: the explicit upload URL, else the

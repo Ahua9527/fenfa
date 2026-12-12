@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"github.com/openprx/fenfa/internal/config"
 	"github.com/openprx/fenfa/internal/store"
 )
 
@@ -176,9 +177,13 @@ func UpdateSystemSettings(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
-func GetUploadConfig(db *gorm.DB) gin.HandlerFunc {
+func GetUploadConfig(db *gorm.DB, cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		s, _ := getCachedSettings(db)
-		okJSON(c, http.StatusOK, gin.H{"storage_type": coalesceFirstNonEmpty(s.StorageType, "local"), "upload_domain": s.UploadDomain})
+		out := gin.H{"storage_type": coalesceFirstNonEmpty(s.StorageType, "local"), "upload_domain": s.UploadDomain}
+		if cfg.Server.LANCache.Origin != "" && s.StorageType == "s3" {
+			out["lan_cache_origin"] = cfg.Server.LANCache.Origin
+		}
+		okJSON(c, http.StatusOK, out)
 	}
 }

@@ -54,7 +54,7 @@ func TestSharedLANCacheDownloadKeepsAuthorizationAndFallsBackToS3(t *testing.T) 
 	}
 	g.GET("/d/:releaseID", Download(db, cfg))
 	g.GET("/ios/:releaseID/manifest.plist", IOSManifest(db, cfg))
-	g.GET(lancache.FeedPath, LANCacheReleases(db, cfg))
+	g.GET(lancache.FeedPath, RequireLANCache(cfg), LANCacheReleases(db))
 	request := func(target, ip, forwarded, auth string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, cfg.GetPrimaryDomain()+target, nil)
 		req.RemoteAddr = ip + ":1234"

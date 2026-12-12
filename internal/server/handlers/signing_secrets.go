@@ -109,9 +109,17 @@ func signingCipher(key []byte) (cipher.AEAD, error) {
 // writeSigningMaterials decrypts the team identity for platform and the
 // variant's own files into dir, using the FENFA_SIGNING_DIR file layout.
 func writeSigningMaterials(dir string, key []byte, platform string, secrets []store.SigningSecret) error {
-	if err := os.MkdirAll(filepath.Join(dir, "profiles"), 0o700); err != nil {
-		return errors.New("could not create a private signing directory")
+	files, err := signingMaterialFiles(key, platform, secrets)
+	if err != nil {
+		return err
 	}
+	return writeMaterialFiles(dir, files)
+}
+
+// signingMaterialFiles decrypts the materials writeSigningMaterials stages,
+// keyed by their slash-separated path in the signing directory.
+func signingMaterialFiles(key []byte, platform string, secrets []store.SigningSecret) (map[string][]byte, error) {
+	files := make(map[string][]byte, len(secrets))
 	for _, s := range secrets {
 		name := s.Name
 		if s.Scope == teamSigningScope {
@@ -121,7 +129,20 @@ func writeSigningMaterials(dir string, key []byte, platform string, secrets []st
 		}
 		data, err := openSigningSecret(key, s)
 		if err != nil {
-			return err
+			return nil, err
+		}
+		files[name] = data
+	}
+	return files, nil
+}
+
+func writeMaterialFiles(dir string, files map[string][]byte) error {
+	if err := os.MkdirAll(filepath.Join(dir, "profiles"), 0o700); err != nil {
+		return errors.New("could not create a private signing directory")
+	}
+	for name, data := range files {
+		if !filepath.IsLocal(filepath.FromSlash(name)) {
+			return errors.New("signing material has an invalid name")
 		}
 		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), data, 0o600); err != nil {
 			return errors.New("could not stage signing material")

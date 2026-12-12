@@ -45,19 +45,22 @@ export function useQrCode(value: string, size: number): string {
 }
 
 export function useUdidStatus(variantID: string, releaseID: string) {
-  const [state, setState] = useState<{ bound: boolean; eligibility: UdidStatus['eligibility']; checking: boolean }>({ bound: false, eligibility: 'unknown', checking: true })
-  // A different build starts from "checking" again rather than showing the last build's answer.
+  // Each answer is tagged with its build: a different build starts from "checking" again, and a
+  // late answer (or failure) for the previous build is dropped instead of overwriting the new one.
+  type Status = { build: string; bound: boolean; eligibility: UdidStatus['eligibility']; checking: boolean }
+  const fresh = (build: string): Status => ({ build, bound: false, eligibility: 'unknown', checking: true })
   const build = `${variantID}:${releaseID}`
-  const [shownBuild, setShownBuild] = useState(build)
-  if (shownBuild !== build) { setShownBuild(build); setState({ bound: false, eligibility: 'unknown', checking: true }) }
+  const [stored, setState] = useState<Status>(() => fresh(build))
+  const state = stored.build === build ? stored : fresh(build)
   const refresh = useCallback(async () => {
     if (!variantID) return
-    setState((s) => ({ ...s, checking: true }))
+    const build = `${variantID}:${releaseID}`
+    setState((s) => ({ ...(s.build === build ? s : fresh(build)), checking: true }))
     try {
       const st = await fetchUdidStatus(variantID, releaseID, readNonceCookie())
       if (st.bound) { try { sessionStorage.removeItem(PROFILE_KEY) } catch {} }
-      setState({ bound: st.bound, eligibility: st.eligibility, checking: false })
-    } catch { setState((s) => ({ ...s, checking: false })) }
+      setState((s) => (s.build === build ? { build, bound: st.bound, eligibility: st.eligibility, checking: false } : s))
+    } catch { setState((s) => (s.build === build ? { ...s, checking: false } : s)) }
   }, [variantID, releaseID])
   useEffect(() => {
     if (variantID) {
@@ -69,5 +72,5 @@ export function useUdidStatus(variantID: string, releaseID: string) {
     }
     void refresh()
   }, [refresh, variantID])
-  return { ...state, refresh }
+  return { bound: state.bound, eligibility: state.eligibility, checking: state.checking, refresh }
 }
